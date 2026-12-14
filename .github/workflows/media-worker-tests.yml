@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "workers/media_forensics/**"
+      - "workers/perspective_engine/**"
       - ".github/workflows/media-worker-tests.yml"
   pull_request:
     paths:
@@ -23,6 +24,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run deterministic inventory tests
-        working-directory: workers/media_forensics
-        run: python -m unittest -v
+      - name: Run media-forensics tests
+        run: python -m unittest discover -s workers/media_forensics -v
+      - name: Run perspective-planner tests
+        run: python -m unittest discover -s workers/perspective_engine -v
