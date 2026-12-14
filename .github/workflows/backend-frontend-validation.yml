@@ -98,6 +98,8 @@ jobs:
           EOF
       - name: Type-check frontend
         run: npx tsc --noEmit
+      - name: Type-check AppDeploy backend routes
+        run: npx tsc -p tsconfig.backend-ci.json --noEmit
       - name: Build frontend
         run: npm run build
       - name: Test server-side perspective planner
