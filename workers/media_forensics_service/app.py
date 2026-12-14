@@ -331,16 +331,25 @@ class ForensicsRunner:
                                "or independently tamper-proof forensic chain of custody."),
             }
             serialized = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
-            if len(serialized.encode("utf-8")) > 5 * 1024 * 1024:
+            if len(serialized.encode("utf-8")) > 4 * 1024 * 1024:
                 raise ValueError("report_size_limit_exceeded")
             report_path.write_text(serialized, encoding="utf-8")
             self.store.update(job_id, status="running", stage="publishing", progress_bytes=total_bytes)
-            with self._client() as client:
-                self._callback(client, payload, {
-                    "jobId": job_id, "status": "completed", "sourceSha256": source_sha,
-                    "sourceBytes": total_bytes, "verifiedChunkCount": payload["chunk_count"],
-                    "report": report,
-                })
+            try:
+                with self._client() as client:
+                    self._callback(client, payload, {
+                        "jobId": job_id, "status": "completed", "sourceSha256": source_sha,
+                        "sourceBytes": total_bytes, "verifiedChunkCount": payload["chunk_count"],
+                        "report": report,
+                    })
+            except Exception:
+                # Preserve the completed report so callback delivery can be retried
+                # without downloading or inspecting the source a second time.
+                self.store.update(
+                    job_id, status="callback_failed", stage="callback_failed",
+                    progress_bytes=total_bytes, error_code="result_callback_failed",
+                )
+                return
             self.store.update(job_id, status="completed", stage="completed",
                               progress_bytes=total_bytes, clear_error=True)
             report_path.unlink(missing_ok=True)
@@ -361,6 +370,53 @@ class ForensicsRunner:
             self._publish_failure(payload, code)
         finally:
             input_path.unlink(missing_ok=True)
+
+    def retry_callback(self, job_id: str) -> dict[str, Any]:
+        row = self.store.get(job_id)
+        if not row:
+            raise KeyError("job_not_found")
+        if row["status"] != "callback_failed":
+            return {"job_id": job_id, "status": row["status"], "retried": False}
+        payload = json.loads(row["payload_json"])
+        report_path = self.settings.data_dir / "reports" / (job_id + ".json")
+        if not report_path.is_file():
+            self.store.update(job_id, status="failed", stage="failed", error_code="callback_report_missing")
+            return {"job_id": job_id, "status": "failed", "retried": False}
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            input_info = report.get("input") if isinstance(report, dict) else None
+            acquisition = report.get("acquisition") if isinstance(report, dict) else None
+            if not isinstance(input_info, dict) or not isinstance(acquisition, dict):
+                raise ValueError("callback_report_invalid")
+            source_sha = str(input_info.get("sha256") or "")
+            source_bytes = int(input_info.get("size_bytes") or 0)
+            verified_chunks = int(acquisition.get("verified_chunk_count") or 0)
+            if (not SHA256_RE.fullmatch(source_sha)
+                or source_bytes != payload["total_bytes"]
+                or verified_chunks != payload["chunk_count"]
+                or acquisition.get("all_chunk_hashes_verified") is not True):
+                raise ValueError("callback_report_integrity_invalid")
+            with self._client() as client:
+                self._callback(client, payload, {
+                    "jobId": job_id,
+                    "status": "completed",
+                    "sourceSha256": source_sha,
+                    "sourceBytes": source_bytes,
+                    "verifiedChunkCount": verified_chunks,
+                    "report": report,
+                })
+            self.store.update(
+                job_id, status="completed", stage="completed",
+                progress_bytes=source_bytes, clear_error=True,
+            )
+            report_path.unlink(missing_ok=True)
+            return {"job_id": job_id, "status": "completed", "retried": True}
+        except Exception:
+            self.store.update(
+                job_id, status="callback_failed", stage="callback_failed",
+                error_code="result_callback_failed",
+            )
+            return {"job_id": job_id, "status": "callback_failed", "retried": True}
 
     def _publish_failure(self, payload: dict[str, Any], error_code: str) -> None:
         try:
@@ -450,6 +506,16 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
             "total_bytes": row["total_bytes"], "error_code": row["error_code"],
             "updated_at": row["updated_at"],
         }
+
+    @app.post("/v1/jobs/{job_id}/retry-callback")
+    async def retry_callback(job_id: str, authorization: str | None = Header(default=None)):
+        require_worker_token(authorization)
+        if not JOB_ID_RE.fullmatch(job_id):
+            raise HTTPException(status_code=404, detail="Job not found.")
+        try:
+            return runner.retry_callback(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Job not found.") from exc
 
     @app.delete("/v1/jobs/{job_id}")
     async def cancel_job(job_id: str, authorization: str | None = Header(default=None)):
