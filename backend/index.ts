@@ -1103,7 +1103,7 @@ export const handler = router({
       let reportUrl: string | undefined;
       if (job.reportPath && status === 'completed') {
         const [signed] = await storage.url([job.reportPath]);
-        reportUrl = signed?.url;
+        reportUrl = typeof signed?.url === 'string' ? signed.url : undefined;
       }
       return json({
         jobId: job.jobId,
