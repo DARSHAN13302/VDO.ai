@@ -1228,22 +1228,6 @@ export const handler = router({
       const counts = summaryData.stream_counts && typeof summaryData.stream_counts === 'object'
         ? summaryData.stream_counts as Record<string, unknown> : {};
       const completedAt = new Date().toISOString();
-      const summary: Record<string, unknown> = {
-        sizeBytes: job.totalBytes,
-        sha256: reportSha,
-        containerFormat: typeof summaryData.container_format_names === 'string' ? summaryData.container_format_names : null,
-        durationSeconds: summaryData.duration_seconds ?? null,
-        streamCounts: counts,
-        chapterCount: Array.isArray(report.chapters) ? report.chapters.length : 0,
-        programCount: Array.isArray(report.programs) ? report.programs.length : 0,
-        ffprobeVersion: typeof tool.version === 'string' ? tool.version : 'unknown',
-        reportSha256,
-        reportBytes,
-        inspectionStable: true,
-        verifiedChunkCount: job.chunkCount,
-        completedAt,
-      };
-      const completedAt = new Date().toISOString();
       const events = [
         ...(job.chainOfCustodyEvents || []),
         { event: 'worker_acquired_and_verified_source', at: typeof acquisition.downloaded_at === 'string' ? acquisition.downloaded_at : completedAt, sourceSha256: reportSha },
