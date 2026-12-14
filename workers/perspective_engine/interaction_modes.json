@@ -1,0 +1,236 @@
+{
+  "schema_version": "1.0.0",
+  "product": "VDO.ai",
+  "design_principles": [
+    "Presentation modes are selected by the user, not inferred from a person's appearance, speech, accent, nationality, disability, social class or presumed education.",
+    "Literacy, intelligence, practical knowledge, social knowledge and specialist expertise are distinct dimensions.",
+    "The same evidence and uncertainty must be retained across all explanation modes.",
+    "Threat review analyses artifacts, workflows and risks; it does not label a person criminal or predict criminality.",
+    "Adversarial modeling is defensive and high-level; it does not provide operational instructions for harm, evasion or covert communication."
+  ],
+  "explanation_modes": [
+    {
+      "id": "plain_language",
+      "name": "Plain-language / low-jargon",
+      "description": "Explain with everyday words, short sentences, concrete examples and optional step-by-step context.",
+      "features": [
+        "define technical terms",
+        "avoid unexplained acronyms",
+        "use analogies carefully",
+        "offer spoken or visual explanation"
+      ],
+      "default_audience_assumption": "none"
+    },
+    {
+      "id": "everyday_practical",
+      "name": "Everyday practical context",
+      "description": "Explain what visible or audible information could mean in ordinary daily activities without assuming the user's occupation, income or social background.",
+      "features": [
+        "practical implications",
+        "common examples",
+        "plain terminology",
+        "separate fact from suggestion"
+      ],
+      "default_audience_assumption": "none"
+    },
+    {
+      "id": "introductory_reader",
+      "name": "Introductory reader",
+      "description": "Explain fundamental concepts and define vocabulary respectfully without equating limited formal education with low intelligence.",
+      "features": [
+        "basic definitions",
+        "short concept sequence",
+        "visual examples",
+        "glossary"
+      ],
+      "default_audience_assumption": "none"
+    },
+    {
+      "id": "general_reader",
+      "name": "General reader",
+      "description": "Provide a balanced explanation for a reader with ordinary familiarity with the subject.",
+      "features": [
+        "context",
+        "main findings",
+        "important limitations",
+        "moderate terminology"
+      ],
+      "default_audience_assumption": "none"
+    },
+    {
+      "id": "informed_reader",
+      "name": "Informed / knowledgeable reader",
+      "description": "Connect related concepts, explain assumptions, compare interpretations and discuss implications.",
+      "features": [
+        "cross-topic connections",
+        "trade-offs",
+        "alternative explanations",
+        "evidence quality"
+      ],
+      "default_audience_assumption": "none"
+    },
+    {
+      "id": "expert_specialist",
+      "name": "Expert / specialist",
+      "description": "Use domain terminology, standards, units, mathematical relationships and detailed evidence where supported.",
+      "features": [
+        "technical terminology",
+        "equations and units",
+        "standards references",
+        "method limitations"
+      ],
+      "default_audience_assumption": "none"
+    },
+    {
+      "id": "digital_media_literate",
+      "name": "Digital-media literacy",
+      "description": "Explain what editing, encoding, compression, metadata, digital signals and media provenance mean.",
+      "features": [
+        "container and codec concepts",
+        "editing and production vocabulary",
+        "source provenance",
+        "media manipulation indicators"
+      ],
+      "default_audience_assumption": "none"
+    },
+    {
+      "id": "data_visualization_literate",
+      "name": "Data-visualization literacy",
+      "description": "Read charts, plots, dashboards and graphical overlays visible in the video.",
+      "features": [
+        "chart type",
+        "axes and scales",
+        "units and legend",
+        "visual encodings",
+        "uncertainty and missing data",
+        "misleading visualization checks"
+      ],
+      "default_audience_assumption": "none"
+    },
+    {
+      "id": "critical_evidence_review",
+      "name": "Critical and skeptical evidence review",
+      "description": "Separate direct observation, machine extraction, interpretation, inference and unsupported claims.",
+      "features": [
+        "alternative hypotheses",
+        "source validation",
+        "confidence and uncertainty",
+        "contradiction review"
+      ],
+      "default_audience_assumption": "none"
+    },
+    {
+      "id": "creator_production_review",
+      "name": "Creator and production review",
+      "description": "Analyze composition, shot design, editing, narration, sound, graphics and audience communication without inferring the creator's personal background.",
+      "features": [
+        "framing and shot analysis",
+        "editing structure",
+        "audio visual design",
+        "message clarity"
+      ],
+      "default_audience_assumption": "none"
+    }
+  ],
+  "security_review_modes": [
+    {
+      "id": "benign_content_review",
+      "name": "Benign content and communication review",
+      "allowed": [
+        "transcribe supplied speech",
+        "read visible text and captions",
+        "identify languages",
+        "explain ordinary messages in context",
+        "flag ambiguity"
+      ],
+      "requires": [
+        "authorized media access"
+      ],
+      "disallowed": [
+        "invent hidden messages",
+        "attribute intent or criminality without evidence"
+      ]
+    },
+    {
+      "id": "authorized_defensive_forensics",
+      "name": "Authorized defensive forensic review",
+      "allowed": [
+        "preserve and hash originals",
+        "inspect structures and supported protection indicators",
+        "document integrity and provenance limits",
+        "identify suspicious or unsupported artifacts for review"
+      ],
+      "requires": [
+        "lawful authority and evidence handling"
+      ],
+      "disallowed": [
+        "unauthorized access",
+        "credential guessing",
+        "DRM bypass",
+        "unlawful surveillance"
+      ]
+    },
+    {
+      "id": "defensive_abuse_case",
+      "name": "Defensive adversarial abuse-case review",
+      "allowed": [
+        "describe high-level misuse risks",
+        "identify exposed product surfaces",
+        "map impact and likelihood qualitatively",
+        "recommend mitigations, logging, detection and incident response"
+      ],
+      "requires": [
+        "defensive product or system scope"
+      ],
+      "disallowed": [
+        "operational attack instructions",
+        "terrorist or violent planning",
+        "covert communication tradecraft",
+        "evasion or concealment instructions"
+      ]
+    },
+    {
+      "id": "authorized_cryptographic_access",
+      "name": "Authorized cryptographic access",
+      "allowed": [
+        "identify supported encrypted/protected formats",
+        "explain encryption metadata",
+        "use a valid owner-authorized key in protected execution",
+        "record decrypted derivative hash and audit lineage"
+      ],
+      "requires": [
+        "documented authorization and valid key"
+      ],
+      "disallowed": [
+        "brute-force or password cracking",
+        "key theft",
+        "DRM circumvention",
+        "intercepting third-party private communications"
+      ]
+    },
+    {
+      "id": "privacy_minimization",
+      "name": "Privacy and sensitive-data review",
+      "allowed": [
+        "detect likely sensitive content",
+        "propose minimization and redaction",
+        "enforce access and retention controls",
+        "keep identities out of reports unless strictly necessary and authorized"
+      ],
+      "requires": [
+        "purpose limitation and appropriate authorization"
+      ],
+      "disallowed": [
+        "criminality inference from appearance or identity traits",
+        "nationality or social-class profiling"
+      ]
+    }
+  ],
+  "prohibited_person_inferences": [
+    "criminality from appearance, voice, accent, nationality, religion, language or social class",
+    "criminality from illiteracy, disability or limited formal education",
+    "intent from the absence of a known criminal case",
+    "terrorist or extremist identity from a video alone",
+    "a creator's or viewer's education, intelligence or mental ability from the media alone"
+  ]
+}

@@ -72,3 +72,7 @@ See [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and
 ## Multi-perspective agent design
 
 See [the architecture](docs/PERSPECTIVE_AGENT_ARCHITECTURE.md) and [perspective registry](workers/perspective_engine/registry.json). The starter planner checks which perspectives are relevant and which evidence prerequisites are missing; it does not yet execute specialist analyzers.
+
+## Human explanation and bounded security-review modes
+
+VDO.ai includes user-selectable explanation profiles and defensive review scopes in [workers/perspective_engine/interaction_modes.json](workers/perspective_engine/interaction_modes.json), with the rationale documented in [docs/PERSPECTIVE_AGENT_ARCHITECTURE.md](docs/PERSPECTIVE_AGENT_ARCHITECTURE.md). These do not infer personal traits or execute security operations.

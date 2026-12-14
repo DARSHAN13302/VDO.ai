@@ -244,3 +244,88 @@ Use status values such as `observed`, `measured`, `derived`, `inferred`, `not_su
 - NIST CCTV Digital Video Export Profile: https://nvlpubs.nist.gov/nistpubs/ir/2019/NIST.IR.8161r1.pdf
 
 These references show examples of domain-specific data and processing. They do not make all such data available in an ordinary MP4 file.
+
+
+## 13. Human comprehension modes — not assumptions about a person's worth or identity
+
+A video may be interpreted and explained for people with different levels of familiarity with language, education, social context, media production and technical subject matter. These are **user-selected presentation modes**, not classifications inferred from a person's face, voice, accent, appearance, nationality, disability, occupation or the content of a video.
+
+The following modes should be offered:
+
+- **Plain-language / low-jargon:** short sentences, everyday words, concrete examples, optional spoken output and no assumption that the reader knows specialist vocabulary.
+- **Everyday practical context:** explain what the visible or audible information could mean in ordinary daily activities. Do not infer the user's income, occupation, education or lifestyle.
+- **Introductory reader:** explain basic concepts and define terms without being condescending.
+- **General reader:** provide a normal literate explanation with essential context.
+- **Informed reader:** connect concepts, explain caveats and distinguish related technical ideas.
+- **Expert / specialist:** use precise terminology, units, model assumptions, equations or standards when relevant.
+- **Digital-media literate:** explain file/container structure, editing, codecs, media manipulation and digital provenance.
+- **Data-visualization literate:** inspect chart type, axes, scales, legends, units, encodings, labels, uncertainty, missing data, misleading scales and source tables visible in the video.
+- **Critical evidence reviewer:** separate direct observation, transcription, interpretation, inference, external context and unsupported assumptions.
+- **Creator / production reviewer:** explain framing, sequencing, editing, narrative, graphics, audio mix and production choices without claiming to know the creator's education or intent.
+
+The user can choose more than one mode, such as "plain language + everyday examples" or "expert + data-visualization review". The same evidence must remain unchanged; only the explanation and analytical questions differ. The system must not assume that a person who is illiterate lacks intelligence, practical knowledge, judgment or expertise. Literacy, education and technical expertise are different dimensions.
+
+## 14. Creator context, viewer context and threat modeling
+
+The system should distinguish:
+- **Creator context:** information voluntarily supplied about the purpose, production process, audience or source system. Do not infer a creator's literacy, nationality, criminal history or intention from the media alone.
+- **Viewer context:** a user-selected language, detail level, domain or accessibility requirement. Do not profile the viewer.
+- **Content risk review:** inspect the media or associated data for policy-defined safety, privacy, fraud, exploitation or security concerns.
+- **Defensive adversarial review:** model broad abuse cases to identify how a product or workflow could be misused, then recommend controls, detection, reporting, access restrictions and recovery.
+- **Authorized cryptographic review:** identify supported encryption/protection formats and process data only with a valid key and permission. Never crack passwords, bypass DRM, intercept private communications or provide covert-message tradecraft.
+
+A criminal record is external legal information and is not a technical property of a video. A person with no known case or conviction cannot therefore be labelled harmless or malicious from that absence. Equally, a face, nationality, religion, language, social class or accent must never be used to label someone a terrorist, extremist, criminal or attacker. VDO.ai should assess observable content and authenticated, lawfully supplied records—not make a criminality prediction about people.
+
+The system may examine an artifact from a **defender's threat perspective**, but should not simulate operational criminal planning, terrorist operations, clandestine communications, surveillance evasion, unauthorized access or concealment of harmful activity. Outputs must be limited to high-level risk indicators, protective interpretation and mitigations.
+
+## 15. File sizes, damaged inputs and processing guarantees
+
+The supported intake unit is bytes, not a marketing label such as "KB video" or "TB video":
+
+- **Zero bytes:** report an empty object. There are no media frames or audio samples to decode.
+- **Very small files:** inspect signatures and structure; they may be valid short clips, headers, fragments, sidecars or truncated downloads.
+- **MB/GB files:** use streaming upload, disk-backed parsers and queued analysis. Do not load the whole source into application memory.
+- **TB-scale files:** use direct multipart/resumable object-storage uploads, object checksums, range reads, indexed segments, durable workers and resumable jobs. Object-size limits are provider-specific; for example, Google Cloud Storage currently documents a 5 TiB maximum object size and Amazon S3 documents 48.8 TiB for a multipart-uploaded object. These are storage limits, not promises that the VDO.ai model or worker pipeline can analyse one object of that size. See https://cloud.google.com/storage/quotas and https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html.
+- **Files larger than one provider object limit:** split into a documented package of parts or segments and retain a manifest mapping every part to its global byte and media-time offsets.
+
+Fast processing must have explicit levels:
+1. **Quick preflight:** file size, signature, container/stream discovery and basic health checks.
+2. **Coarse index:** duration, keyframes or scene samples, transcript/OCR previews and coverage indicators.
+3. **Targeted retrieval:** decode and analyse only candidate ranges requested by the user.
+4. **Deep full-media analysis:** process all relevant streams and time intervals in background workers. This is slower and may be expensive; do not describe a sparse sample as exhaustive forensic review.
+
+Upload and analysis are separate. A service accepting a large object does not mean an AI provider accepts that object as one inference input. VDO.ai must segment model inputs to the provider's limits and merge results using deterministic global offsets. Use checksums per upload part and per derived artifact, retry only failed parts/jobs, apply quotas and show estimated work/cost before deep processing.
+
+## 16. Low-quality media, clarification and enhancement
+
+VDO.ai should first diagnose the problem and ask whether the user wants an original-quality analysis, a clearer viewing copy or both. Supported processing can include:
+- rotate/orient, deinterlace and correct display aspect ratio;
+- decode and remux without re-encoding when appropriate;
+- carefully chosen brightness, contrast, gamma and colour corrections;
+- denoising, deblocking, deflicker and stabilization;
+- resampling or upscaling for display;
+- audio normalization, channel selection, filtering and noise reduction;
+- extraction of separate frame/audio derivatives for focused inspection.
+
+All enhancement must operate on a working copy. Preserve the original bytes, hash the original and each derivative, record filters, model/version, settings, order, time offsets and output hashes, and show before/after comparison. SWGDE's 2025-12-10 Best Practices for Digital Forensic Video Analysis recommends working-copy processing, documentation sufficient for reproducibility and evaluation, preserving source characteristics and documenting discrepancies: https://www.swgde.org/wp-content/uploads/2025/12/2025-12-10-Best-Practices-for-Digital-Forensic-Video-Analysis-18-V-001-2.0.pdf.
+
+**Critical distinction:** enhancement can make captured information easier to inspect, but it cannot guarantee recovery of details that were never captured. AI super-resolution, deblurring and generative restoration may synthesize plausible details. Such outputs must be marked as synthetic/illustrative and must not be used as the sole basis for identity, measurement or forensic conclusions. The original and non-generative technical derivatives remain available for comparison.
+
+Where a genuine reference is available, VDO.ai can use objective/perceptual quality measures such as PSNR, SSIM or VMAF as supporting comparisons, not as proof that the enhanced image is factually accurate. Netflix's VMAF project documents perceptual quality evaluation and, as of 2026, an HDR VMAF model: https://github.com/Netflix/vmaf.
+
+## 17. Communication, encryption and message interpretation
+
+VDO.ai may:
+- extract and compare visible text, subtitles, closed captions, QR/barcodes and spoken messages;
+- identify whether supported tracks or payloads are encrypted/protected or unreadable;
+- parse supported message schemas and metadata;
+- decrypt supported content only when the user has authority and supplies the proper key through a protected key-handling workflow;
+- record algorithm/format, key identifier (not the secret key), authorization context, tool version, output hash and transformation history.
+
+VDO.ai must not:
+- brute-force or guess credentials;
+- bypass DRM or access controls;
+- intercept or decrypt third-party private communications without authorization;
+- give instructions for covert communications, concealing harmful payloads or evading detection.
+
+An encrypted stream with no authorized key should be reported as present-but-unreadable or protected, not silently guessed at or described as decoded. A steganography indicator is not proof that a hidden message exists, and detection does not guarantee recovery.
