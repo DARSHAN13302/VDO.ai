@@ -1100,22 +1100,72 @@ export const handler = router({
         }
       }
 
+      // The worker callback may have updated the report after the initial read above.
+      // Re-read after remote polling so the first completed response includes the committed report path and summary.
+      const [latestJob] = await db.get<ForensicsJobRecord>('media_usage', [job.jobId], { consistent: true });
+      const [latestAsset] = await db.get<MediaAssetRecord>('media_usage', [assetId], { consistent: true });
+      if (!latestJob || latestJob.ownerId !== user!.userId || latestJob.assetId !== assetId
+        || !latestAsset || latestAsset.ownerId !== user!.userId || latestAsset.status === 'deleted') {
+        return error('The forensic result is not available for this account.', 404);
+      }
+
+      let sourceCleanupStatus = latestJob.sourceCleanupStatus || 'pending';
+      if (latestJob.status === 'completed' && sourceCleanupStatus === 'pending'
+        && latestJob.sourceStoragePrefix && latestJob.chunkCount > 0) {
+        try {
+          const sourcePaths = Array.from(
+            { length: latestJob.chunkCount },
+            (_, index) => forensicsChunkPath(latestJob.sourceStoragePrefix || '', index),
+          );
+          const deleted = await storage.delete(sourcePaths);
+          const cleanupConfirmed = deleted.length === sourcePaths.length && deleted.every(Boolean);
+          if (cleanupConfirmed) {
+            const cleanedAt = new Date().toISOString();
+            const cleanJob = db.tx.update('media_usage', [{
+              id: latestJob.jobId,
+              record: {
+                sourceStoragePrefix: undefined,
+                chunkSha256: undefined,
+                sourceCleanupStatus: 'completed',
+                updatedAt: cleanedAt,
+              },
+              if: { ownerId: user!.userId, assetId, status: 'completed' },
+            }], { patch: true });
+            const cleanAsset = db.tx.update('media_usage', [{
+              id: assetId,
+              record: {
+                sourceStoragePrefix: undefined,
+                sourceStoredOffset: undefined,
+                sourceChunkCount: undefined,
+                sourceChunkHashes: undefined,
+                updatedAt: cleanedAt,
+              },
+              if: { ownerId: user!.userId, forensicsJobId: latestJob.jobId, forensicsStatus: 'completed' },
+            }], { patch: true });
+            await db.transact([cleanJob, cleanAsset]);
+            sourceCleanupStatus = 'completed';
+          }
+        } catch {
+          sourceCleanupStatus = 'pending';
+        }
+      }
+
       let reportUrl: string | undefined;
-      if (job.reportPath && status === 'completed') {
-        const [signed] = await storage.url([job.reportPath]);
+      if (latestJob.reportPath && latestJob.status === 'completed') {
+        const [signed] = await storage.url([latestJob.reportPath]);
         reportUrl = typeof signed?.url === 'string' ? signed.url : undefined;
       }
       return json({
-        jobId: job.jobId,
-        status,
-        stage,
-        progressBytes,
-        totalBytes: job.totalBytes,
-        progressPercent: Math.round((progressBytes / Math.max(1, job.totalBytes)) * 100),
-        errorCode: job.errorCode,
-        reportSummary: job.reportSummary || asset.forensicsSummary || null,
+        jobId: latestJob.jobId,
+        status: latestJob.status === 'completed' ? 'completed' : status,
+        stage: latestJob.status === 'completed' ? 'completed' : stage,
+        progressBytes: latestJob.status === 'completed' ? latestJob.totalBytes : progressBytes,
+        totalBytes: latestJob.totalBytes,
+        progressPercent: Math.round(((latestJob.status === 'completed' ? latestJob.totalBytes : progressBytes) / Math.max(1, latestJob.totalBytes)) * 100),
+        errorCode: latestJob.errorCode,
+        reportSummary: latestJob.reportSummary || latestAsset.forensicsSummary || null,
         reportUrl: reportUrl || null,
-        sourceCleanupStatus: job.sourceCleanupStatus || null,
+        sourceCleanupStatus,
       });
     },
   ],
