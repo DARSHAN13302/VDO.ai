@@ -1077,6 +1077,9 @@ export const handler = router({
                   remoteStatus = 'completed';
                   remoteStage = 'completed';
                   remoteProgress = job.totalBytes;
+                } else if (retried.status === 'failed') {
+                  remoteStatus = 'failed';
+                  remoteStage = 'failed';
                 }
               }
             }

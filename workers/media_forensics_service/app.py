@@ -380,8 +380,28 @@ class ForensicsRunner:
         payload = json.loads(row["payload_json"])
         report_path = self.settings.data_dir / "reports" / (job_id + ".json")
         if not report_path.is_file():
-            self.store.update(job_id, status="failed", stage="failed", error_code="callback_report_missing")
-            return {"job_id": job_id, "status": "failed", "retried": False}
+            # Inspection failed before a report existed. Retry the failure callback,
+            # preserving its original sanitized code instead of leaving the AppDeploy job queued.
+            error_code = str(row.get("error_code") or "media_inspection_failed")
+            if not re.fullmatch(r"[a-z0-9_]{1,80}", error_code):
+                error_code = "media_inspection_failed"
+            try:
+                with self._client() as client:
+                    self._callback(client, payload, {
+                        "jobId": job_id,
+                        "status": "failed",
+                        "errorCode": error_code,
+                    })
+                self.store.update(
+                    job_id, status="failed", stage="failed", error_code=error_code,
+                )
+                return {"job_id": job_id, "status": "failed", "retried": True, "error_code": error_code}
+            except Exception:
+                self.store.update(
+                    job_id, status="callback_failed", stage="callback_failed",
+                    error_code=error_code,
+                )
+                return {"job_id": job_id, "status": "callback_failed", "retried": True}
         try:
             report = json.loads(report_path.read_text(encoding="utf-8"))
             input_info = report.get("input") if isinstance(report, dict) else None
@@ -427,7 +447,7 @@ class ForensicsRunner:
             self.store.update(payload["job_id"], status="failed", stage="failed", error_code=error_code)
         except Exception:
             self.store.update(payload["job_id"], status="callback_failed",
-                              stage="callback_failed", error_code="result_callback_failed")
+                              stage="callback_failed", error_code=error_code)
 
 
 def _worker_loop(stop: threading.Event, store: JobStore, runner: ForensicsRunner,

@@ -168,6 +168,49 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(len(callback_attempts), 2)
         self.assertFalse(report_path.exists())
 
+    def test_failed_inspection_callback_can_be_retried(self):
+        callback_attempts = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/source-chunk"):
+                return httpx.Response(200, json={
+                    "chunkIndex": 0,
+                    "sizeBytes": len(CHUNK),
+                    "sha256": hashlib.sha256(CHUNK).hexdigest(),
+                    "downloadUrl": "https://objects.example.com/chunk-0",
+                })
+            if request.url.host == "objects.example.com":
+                return httpx.Response(200, content=CHUNK)
+            if request.url.path.endswith("/result"):
+                callback_attempts.append(json.loads(request.content.decode("utf-8")))
+                if len(callback_attempts) == 1:
+                    return httpx.Response(503, json={"error": "temporary"})
+                return httpx.Response(200, json={"stored": True})
+            return httpx.Response(404)
+
+        def failing_inspector(path: Path, timeout_seconds: int = 10) -> dict:
+            raise RuntimeError("ffprobe_failed")
+
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        job = store.claim_next()
+        runner = ForensicsRunner(
+            self.settings,
+            store,
+            inspector=failing_inspector,
+            transport=httpx.MockTransport(handler),
+        )
+        runner.process(job)
+        self.assertEqual(store.get(JOB_ID)["status"], "callback_failed")
+        self.assertEqual(store.get(JOB_ID)["error_code"], "media_inspection_failed")
+
+        result = runner.retry_callback(JOB_ID)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(store.get(JOB_ID)["status"], "failed")
+        self.assertEqual(len(callback_attempts), 2)
+        self.assertEqual(callback_attempts[1]["status"], "failed")
+        self.assertEqual(callback_attempts[1]["errorCode"], "media_inspection_failed")
+
     def test_cancel_queued_job(self):
         store = JobStore(self.data_dir)
         store.enqueue(self.payload())
