@@ -487,9 +487,12 @@ export const handler = router({
     async () => {
       try {
         const names = await secrets.listSecretNames();
-        return json({ geminiConfigured: names.includes('GEMINI_API_KEY') });
+        const forensicsConfigured = names.includes('MEDIA_WORKER_URL')
+          && names.includes('MEDIA_WORKER_SHARED_SECRET')
+          && names.includes('MEDIA_WORKER_CALLBACK_BASE_URL');
+        return json({ geminiConfigured: names.includes('GEMINI_API_KEY'), forensicsConfigured });
       } catch {
-        return json({ geminiConfigured: false });
+        return json({ geminiConfigured: false, forensicsConfigured: false });
       }
     },
   ],
@@ -1054,9 +1057,29 @@ export const handler = router({
           }, 15000);
           if (response.ok) {
             const remote = await response.json() as Record<string, unknown>;
-            const remoteStatus = typeof remote.status === 'string' ? remote.status : status;
-            const remoteStage = typeof remote.stage === 'string' ? remote.stage : stage;
-            const remoteProgress = Number(remote.progress_bytes);
+            let remoteStatus = typeof remote.status === 'string' ? remote.status : status;
+            let remoteStage = typeof remote.stage === 'string' ? remote.stage : stage;
+            let remoteProgress = Number(remote.progress_bytes);
+            if (remoteStatus === 'callback_failed') {
+              // Retry the already-created report from the worker's persistent disk;
+              // do not re-download or re-run FFprobe just because callback delivery failed.
+              const retry = await fetchTimed(
+                config.workerUrl + '/v1/jobs/' + encodeURIComponent(job.jobId) + '/retry-callback',
+                {
+                  method: 'POST',
+                  headers: { Authorization: 'Bearer ' + config.sharedSecret },
+                },
+                25000,
+              );
+              if (retry.ok) {
+                const retried = await retry.json() as Record<string, unknown>;
+                if (retried.status === 'completed') {
+                  remoteStatus = 'completed';
+                  remoteStage = 'completed';
+                  remoteProgress = job.totalBytes;
+                }
+              }
+            }
             status = remoteStatus;
             stage = remoteStage;
             if (Number.isFinite(remoteProgress)) progressBytes = Math.max(0, Math.min(job.totalBytes, remoteProgress));
@@ -1066,7 +1089,7 @@ export const handler = router({
                 status,
                 stage,
                 progressBytes,
-                errorCode: typeof remote.error_code === 'string' ? remote.error_code : job.errorCode,
+                errorCode: status === 'completed' ? undefined : typeof remote.error_code === 'string' ? remote.error_code : job.errorCode,
                 updatedAt: new Date().toISOString(),
               },
               if: { ownerId: user!.userId, assetId },
