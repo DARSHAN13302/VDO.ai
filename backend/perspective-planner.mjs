@@ -632,11 +632,13 @@ const FOCUS={
  defensive_security:["forensics_integrity","privacy_compliance"]
 };
 const VALID=new Set(["automatic","all_available",...Object.keys(FOCUS)]);
+function normalizeIntentText(value){
+ return value.toLocaleLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+}
 function matchesIntent(query,keyword){
- const escaped=keyword.toLocaleLowerCase().replace(/[.*+?^${}()|[\]\\]/g,"\\const VALID=new Set(["automatic","all_available",...Object.keys(FOCUS)]);
-");
- const pattern=new RegExp("(^|[^a-z0-9])"+escaped+"($|[^a-z0-9])");
- return pattern.test(query);
+ const normalizedQuery=" "+normalizeIntentText(query)+" ";
+ const normalizedKeyword=normalizeIntentText(keyword);
+ return normalizedKeyword.length>0&&normalizedQuery.includes(" "+normalizedKeyword+" ");
 }
 function normalizeEvidence(values){
  if(!Array.isArray(values)||values.length>64) throw new TypeError("availableEvidence must contain at most 64 entries.");

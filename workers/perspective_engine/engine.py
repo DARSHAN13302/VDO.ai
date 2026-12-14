@@ -33,10 +33,15 @@ def _values(values: Iterable[str] | None) -> set[str]:
         result.add(value.strip().lower())
     return result
 
+def _normalize_intent_text(value: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", value.casefold()))
+
+
 def _matches_intent(query: str, keyword: str) -> bool:
-    """Match a keyword as a token/phrase, not as an arbitrary substring."""
-    pattern = r"(?<![a-z0-9])" + re.escape(keyword.casefold()) + r"(?![a-z0-9])"
-    return re.search(pattern, query.casefold()) is not None
+    """Match a keyword or phrase as complete alphanumeric tokens."""
+    normalized_query = " " + _normalize_intent_text(query) + " "
+    normalized_keyword = _normalize_intent_text(keyword)
+    return bool(normalized_keyword) and (" " + normalized_keyword + " ") in normalized_query
 
 
 def build_plan(query: str, available_evidence: Iterable[str],
