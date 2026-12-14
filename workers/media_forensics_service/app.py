@@ -357,7 +357,8 @@ class ForensicsRunner:
             if str(exc) == "cancelled":
                 self.store.update(job_id, status="cancelled", stage="cancelled")
             else:
-                self._publish_failure(payload, str(exc))
+                # Never publish raw tool exception text, filesystem paths or subprocess details.
+                self._publish_failure(payload, "media_inspection_failed")
         except Exception as exc:
             code = str(exc) if str(exc) in {
                 "source_manifest_index_mismatch", "source_manifest_size_mismatch",
