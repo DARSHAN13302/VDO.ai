@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-    Activity, ArrowRight, AudioLines, Check, CircleHelp, Clock3,
+    Activity, ArrowRight, AudioLines, CircleHelp, Clock3,
     FileAudio, FileVideo, Film, Headphones, Menu, MessageCircle,
     Paperclip, Plus, Search, Send, ShieldCheck, Sparkles,
     UploadCloud, UserRound, X, Download, Link2, LogOut, LoaderCircle,
-    Trash2, LockKeyhole, CloudUpload
+    Trash2, LockKeyhole
 } from 'lucide-react';
 import { api, auth } from '@appdeploy/client';
 import { createVideoFrames, readAudioFile, formatBytes } from './lib/media';

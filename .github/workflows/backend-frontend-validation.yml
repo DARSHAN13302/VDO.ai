@@ -35,6 +35,67 @@ jobs:
           node-version: "22"
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+      - name: Create CI-only AppDeploy client SDK shim
+        # AppDeploy injects @appdeploy/client in its own build environment.
+        # This temporary runner-only module is for static validation and is never committed or deployed.
+        run: |
+          mkdir -p node_modules/@appdeploy/client
+          cat > node_modules/@appdeploy/client/package.json <<'EOF'
+          {
+            "name": "@appdeploy/client",
+            "version": "0.0.0-ci-shim",
+            "type": "module",
+            "exports": {
+              ".": {
+                "types": "./index.d.ts",
+                "import": "./index.js"
+              }
+            }
+          }
+          EOF
+          cat > node_modules/@appdeploy/client/index.d.ts <<'EOF'
+          export interface AppDeployUser {
+            userId: string;
+            name?: string;
+            email?: string;
+            picture?: string;
+            scope?: string;
+            role?: string;
+          }
+          export const api: {
+            get(url: string, config?: { params?: Record<string, unknown>; [setting: string]: unknown }): Promise<{ data: any }>;
+            post(url: string, data?: any): Promise<{ data: any }>;
+            put(url: string, data?: any): Promise<{ data: any }>;
+            delete(url: string, config?: { params?: Record<string, unknown>; [setting: string]: unknown }): Promise<{ data: any }>;
+          };
+          export const auth: {
+            getUser(): Promise<AppDeployUser | null>;
+            getAccessToken(): Promise<string | null>;
+            signInWithRedirect(options?: { scope?: string }): Promise<void>;
+            signIn(options?: { scope?: string }): Promise<{ user: AppDeployUser; accessToken: string; expiresIn: number }>;
+            signOut(): Promise<void>;
+            isSignedIn(): boolean;
+          };
+          EOF
+          cat > node_modules/@appdeploy/client/index.js <<'EOF'
+          const unavailable = async () => {
+            throw new Error("@appdeploy/client CI shim must never be used at runtime.");
+          };
+          export const api = {
+            get: unavailable,
+            post: unavailable,
+            put: unavailable,
+            delete: unavailable
+          };
+          export const auth = {
+            getUser: async () => null,
+            getAccessToken: async () => null,
+            signInWithRedirect: unavailable,
+            signIn: unavailable,
+            signOut: async () => {},
+            isSignedIn: () => false
+          };
+          EOF
       - name: Type-check frontend
         run: npx tsc --noEmit
       - name: Build frontend
