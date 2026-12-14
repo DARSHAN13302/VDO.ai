@@ -677,7 +677,7 @@ export default function App() {
             <aside className={'sidebar ' + (sidebarOpen ? 'sidebar-open' : '')}>
                 <div className="brand-row">
                     <div className="brand-mark"><Film size={19} strokeWidth={2.4} /></div>
-                    <div><div className="brand-name">VDO.ai<span>AI</span></div><div className="brand-caption">VIDEO INTELLIGENCE PLATFORM</div></div>
+                    <div><div className="brand-name">VDO<span>.AI</span></div><div className="brand-caption">VIDEO INTELLIGENCE PLATFORM</div></div>
                     <button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button>
                 </div>
                 <button className="new-chat-button" onClick={resetChat}><Plus size={17} /> New conversation</button>
