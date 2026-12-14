@@ -1360,6 +1360,7 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 .forensics-error-code { color: #9a5c4e !important; overflow-wrap: anywhere; }
+.forensics-cleanup-note { color: #8b7354 !important; }
 .forensics-disclaimer { color: #8d95a6 !important; }
 @media (max-width: 560px) {
   .forensics-start-button,

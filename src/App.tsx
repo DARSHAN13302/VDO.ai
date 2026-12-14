@@ -1132,6 +1132,9 @@ export default function App() {
                                                 Open full forensic JSON report
                                             </button>
                                         )}
+                                        {forensicsJob?.status === 'completed' && forensicsJob.sourceCleanupStatus === 'pending' && (
+                                            <small className="forensics-error-code forensics-cleanup-note">The report is saved. Temporary source-chunk cleanup is still pending; it will be retried on the next status refresh or completed when this media is deleted.</small>
+                                        )}
                                         {forensicsJob?.status && !['completed', 'queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed'].includes(forensicsJob.status) && (
                                             <small className="forensics-error-code">Worker status: {forensicsJob.status}{forensicsJob.errorCode ? ' · ' + forensicsJob.errorCode : ''}</small>
                                         )}
