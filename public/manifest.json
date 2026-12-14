@@ -1,0 +1,18 @@
+{
+  "name": "VidScope AI — Video Understanding Assistant",
+  "short_name": "VidScope AI",
+  "description": "AI chat and full-media video/audio understanding",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f7f8fc",
+  "theme_color": "#101729",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

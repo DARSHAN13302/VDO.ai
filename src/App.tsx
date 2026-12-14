@@ -1,0 +1,866 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+    Activity, ArrowRight, AudioLines, Check, CircleHelp, Clock3,
+    FileAudio, FileVideo, Film, Headphones, Menu, MessageCircle,
+    Paperclip, Plus, Search, Send, ShieldCheck, Sparkles,
+    UploadCloud, UserRound, X, Download, Link2, LogOut, LoaderCircle,
+    Trash2, LockKeyhole, CloudUpload
+} from 'lucide-react';
+import { api, auth } from '@appdeploy/client';
+import { createVideoFrames, readAudioFile, formatBytes } from './lib/media';
+
+type ChatMessage = {
+    id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    time: string;
+    mediaNote?: string;
+};
+type Frame = { timestamp: string; data: string; mimeType: string };
+type MediaAsset = {
+    name: string;
+    kind: 'video' | 'audio';
+    mimeType: string;
+    sizeBytes: number;
+    assetId?: string;
+    fileName?: string;
+    sourceUrl?: string;
+    duration?: number;
+    width?: number;
+    height?: number;
+    engine: 'gemini' | 'sampled';
+};
+type AuthUser = { userId: string; name?: string; email?: string; picture?: string };
+
+const suggestions = [
+    { icon: Film, title: 'Summarise this video', detail: 'Key ideas, scenes and timeline.' },
+    { icon: AudioLines, title: 'What is being said?', detail: 'Understand dialogue and audio.' },
+    { icon: Search, title: 'Find something specific', detail: 'Locate a moment or visual detail.' },
+    { icon: Activity, title: 'Review media quality', detail: 'Inspect media properties and clarity.' }
+];
+
+function makeId() {
+    return Math.random().toString(36).slice(2, 10);
+}
+function formatDuration(value?: number) {
+    if (!Number.isFinite(value)) return '—';
+    const total = Math.max(0, Math.floor(value || 0));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = total % 60;
+    return hours
+        ? hours + ':' + String(minutes).padStart(2, '0') + ':' + String(seconds).padStart(2, '0')
+        : minutes + ':' + String(seconds).padStart(2, '0');
+}
+function sleep(ms: number) {
+    return new Promise(resolve => window.setTimeout(resolve, ms));
+}
+function mimeFor(file: File): string {
+    const ext = file.name.toLowerCase().split('.').pop() || '';
+    const map: Record<string, string> = {
+        mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/mp4',
+        webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo',
+        wmv: 'video/x-ms-wmv', mpg: 'video/mpeg', mpeg: 'video/mpeg',
+        '3gp': 'video/3gpp', flv: 'video/x-flv',
+        mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4',
+        aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/opus', flac: 'audio/flac'
+    };
+    // Prefer a known extension mapping because some desktop browsers report
+    // application/octet-stream or inconsistent MIME values for otherwise valid files.
+    return map[ext] || file.type.toLowerCase() || 'application/octet-stream';
+}
+
+const SUPPORTED_VIDEO_MIME_TYPES = new Set([
+    'video/mp4', 'video/quicktime', 'video/webm', 'video/mpeg', 'video/mpg',
+    'video/x-msvideo', 'video/avi', 'video/x-ms-wmv', 'video/wmv',
+    'video/3gpp', 'video/x-flv'
+]);
+const SUPPORTED_AUDIO_MIME_TYPES = new Set([
+    'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/mp4',
+    'audio/m4a', 'audio/aac', 'audio/ogg', 'audio/flac', 'audio/webm', 'audio/opus'
+]);
+
+function getUserFacingError(value: unknown, fallback: string): string {
+    if (value && typeof value === 'object') {
+        const item = value as {
+            message?: unknown;
+            response?: { data?: { error?: unknown; message?: unknown } };
+            data?: { error?: unknown; message?: unknown };
+        };
+        const candidates = [
+            item.response?.data?.error,
+            item.response?.data?.message,
+            item.data?.error,
+            item.data?.message,
+            item.message
+        ];
+        for (const candidate of candidates) {
+            if (typeof candidate === 'string' && candidate.trim()) return candidate.trim().slice(0, 500);
+        }
+    }
+    return fallback;
+}
+
+function blobToBase64Chunk(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('The browser could not read the next upload chunk.'));
+        reader.onload = () => {
+            const result = String(reader.result || '');
+            const separator = result.indexOf(',');
+            if (separator < 0) reject(new Error('The browser returned an invalid upload chunk.'));
+            else resolve(result.slice(separator + 1));
+        };
+        reader.readAsDataURL(blob);
+    });
+}
+
+async function uploadGeminiFile(
+    assetId: string,
+    file: File,
+    onProgress: (percent: number) => void
+): Promise<Record<string, unknown>> {
+    // Small JSON chunks stay below common serverless request-body limits.
+    // The Gemini resumable session and API key remain exclusively on the backend.
+    const chunkBytes = 3 * 1024 * 1024;
+    let offset = 0;
+    while (offset < file.size) {
+        const end = Math.min(offset + chunkBytes, file.size);
+        const chunk = file.slice(offset, end);
+        const chunkBase64 = await blobToBase64Chunk(chunk);
+        let uploaded = false;
+        let lastError: unknown = null;
+
+        for (let attempt = 0; attempt < 3 && !uploaded; attempt += 1) {
+            try {
+                const result = await api.post('/api/media/upload-chunk', {
+                    assetId,
+                    offset,
+                    chunkBase64
+                });
+                const nextOffset = Number(result.data?.nextOffset);
+                if (!Number.isSafeInteger(nextOffset) || nextOffset !== end) {
+                    throw new Error('The upload service returned an unexpected byte offset. Please retry.');
+                }
+                offset = nextOffset;
+                onProgress(Math.round((offset / file.size) * 100));
+                if (result.data?.complete) {
+                    const providerFile = result.data?.file;
+                    if (!providerFile || typeof providerFile.name !== 'string') {
+                        throw new Error('Gemini received the file but did not return a media file ID.');
+                    }
+                    return { file: providerFile };
+                }
+                uploaded = true;
+            } catch (err) {
+                lastError = err;
+                if (attempt < 2) await sleep(700 * (2 ** attempt));
+            }
+        }
+        if (!uploaded) {
+            throw new Error(getUserFacingError(
+                lastError,
+                'The upload connection failed. Retry the upload; the server will only count confirmed chunks.'
+            ));
+        }
+    }
+    throw new Error('The upload ended without a final Gemini file response. Please retry the upload.');
+}
+function getTime() {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export default function App() {
+    const [messages, setMessages] = useState<ChatMessage[]>([]);
+    const [draft, setDraft] = useState('');
+    const [user, setUser] = useState<AuthUser | null>(null);
+    const [authReady, setAuthReady] = useState(false);
+    const [geminiConfigured, setGeminiConfigured] = useState(false);
+    const [media, setMedia] = useState<MediaAsset | null>(null);
+    const [frames, setFrames] = useState<Frame[]>([]);
+    const [sampleAudio, setSampleAudio] = useState<{ data: string; mimeType: string } | null>(null);
+    const [videoUrl, setVideoUrl] = useState('');
+    const [sourceUrlInput, setSourceUrlInput] = useState('');
+    const [uploading, setUploading] = useState(false);
+    const [uploadProgress, setUploadProgress] = useState(0);
+    const [loading, setLoading] = useState(false);
+    const [notice, setNotice] = useState('');
+    const [sidebarOpen, setSidebarOpen] = useState(false);
+    const [attachOpen, setAttachOpen] = useState(false);
+    const [interactionId, setInteractionId] = useState('');
+    const [pendingInteractionId, setPendingInteractionId] = useState('');
+    const [pendingPrompt, setPendingPrompt] = useState('');
+    const [pendingSource, setPendingSource] = useState('');
+    const [pendingAssetId, setPendingAssetId] = useState('');
+    const videoInput = useRef<HTMLInputElement>(null);
+    const audioInput = useRef<HTMLInputElement>(null);
+    const composer = useRef<HTMLTextAreaElement>(null);
+    const bottomRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        let alive = true;
+        async function restore() {
+            try {
+                const [currentUser, status] = await Promise.all([
+                    auth.getUser(),
+                    api.get('/api/provider/status')
+                ]);
+                if (!alive) return;
+                setUser(currentUser as AuthUser | null);
+                setGeminiConfigured(Boolean(status.data?.geminiConfigured));
+            } catch {
+                if (alive) setNotice('Some account or provider settings could not be loaded.');
+            } finally {
+                if (alive) setAuthReady(true);
+            }
+        }
+        void restore();
+        return () => { alive = false; };
+    }, []);
+
+    useEffect(() => {
+        bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }, [messages, loading]);
+
+    useEffect(() => () => {
+        if (videoUrl) URL.revokeObjectURL(videoUrl);
+    }, [videoUrl]);
+
+    async function signIn() {
+        try {
+            await auth.signInWithRedirect();
+        } catch (err) {
+            setNotice(err instanceof Error ? err.message : 'Sign-in could not start. Please retry.');
+        }
+    }
+
+    async function signOut() {
+        try {
+            const mediaCleanupConfirmed = await removeMedia();
+            await auth.signOut();
+            setUser(null);
+            setMedia(null);
+            setFrames([]);
+            setSampleAudio(null);
+            setInteractionId('');
+            setPendingInteractionId('');
+            setPendingAssetId('');
+            setPendingPrompt('');
+            setPendingSource('');
+            setNotice(mediaCleanupConfirmed
+                ? 'You have signed out. Attached provider media deletion was confirmed.'
+                : 'You have signed out, but provider media deletion could not be confirmed. The provider controls its automatic expiry.');
+        } catch {
+            setNotice('Sign-out failed. Please try again.');
+        }
+    }
+
+    async function prepareVideoPreview(file: File) {
+        return new Promise<{ url: string; duration?: number; width?: number; height?: number }>((resolve) => {
+            const url = URL.createObjectURL(file);
+            const video = document.createElement('video');
+            video.preload = 'metadata';
+            video.muted = true;
+            video.onloadedmetadata = () => resolve({
+                url,
+                duration: Number.isFinite(video.duration) ? video.duration : undefined,
+                width: video.videoWidth || undefined,
+                height: video.videoHeight || undefined
+            });
+            video.onerror = () => resolve({ url });
+            video.src = url;
+        });
+    }
+
+    async function uploadToGemini(file: File, kind: 'video' | 'audio') {
+        if (!user) throw new Error('Sign in to use full-video and full-audio analysis.');
+        if (!geminiConfigured) throw new Error('The full-media provider has not been configured by the app owner yet.');
+        const mimeType = mimeFor(file);
+        setUploadProgress(0);
+        setNotice('Preparing a secure Gemini upload for ' + file.name + '…');
+        const session = await api.post('/api/media/upload-session', {
+            displayName: file.name,
+            mimeType,
+            sizeBytes: file.size
+        });
+        const assetId = session.data?.assetId;
+        if (typeof assetId !== 'string' || !assetId.startsWith('asset_')) {
+            throw new Error('The backend did not create a private media ownership record.');
+        }
+
+        setNotice('Uploading ' + file.name + ' securely through VidScope… keep this tab open.');
+        const response = await uploadGeminiFile(assetId, file, setUploadProgress);
+        const providerFile = response.file && typeof response.file === 'object'
+            ? response.file as Record<string, unknown>
+            : response;
+        if (typeof providerFile.name !== 'string') {
+            throw new Error('Gemini received the upload but did not return a media file ID.');
+        }
+
+        let fileState = 'PROCESSING';
+        setNotice('Upload complete. Gemini is preparing the media for analysis…');
+        for (let attempt = 0; attempt < 20 && fileState !== 'ACTIVE'; attempt += 1) {
+            const status = await api.post('/api/media/file-status', { assetId, fileName: providerFile.name });
+            fileState = String(status.data?.state || 'PROCESSING');
+            if (fileState === 'FAILED') throw new Error('Gemini received the file but could not process its codec or media content. Try an MP4 (H.264/AAC) or WebM (VP8/VP9) copy.');
+            if (fileState !== 'ACTIVE') {
+                setNotice('Upload complete. Gemini is still processing ' + file.name + '…');
+                await sleep(3000);
+            }
+        }
+        if (fileState !== 'ACTIVE') {
+            setMedia({
+                name: file.name,
+                kind,
+                mimeType,
+                sizeBytes: file.size,
+                assetId,
+                fileName: providerFile.name,
+                engine: 'gemini'
+            });
+            throw new Error('The file uploaded, but Gemini is still processing it. The media remains attached; use it again shortly without re-uploading.');
+        }
+        const nextMedia: MediaAsset = {
+            name: file.name,
+            kind,
+            mimeType,
+            sizeBytes: file.size,
+            assetId,
+            fileName: providerFile.name,
+            engine: 'gemini'
+        };
+        if (kind === 'video') {
+            const preview = await prepareVideoPreview(file);
+            setVideoUrl(preview.url);
+            nextMedia.duration = preview.duration;
+            nextMedia.width = preview.width;
+            nextMedia.height = preview.height;
+        }
+        setMedia(nextMedia);
+        setFrames([]);
+        setSampleAudio(null);
+        setInteractionId('');
+        setPendingInteractionId('');
+        setPendingAssetId('');
+        setNotice('Upload complete. ' + file.name + ' is attached and ready for full-media AI analysis.');
+    }
+
+    async function chooseVideo(file?: File) {
+        if (!file) return;
+        const mimeType = mimeFor(file);
+        if (!SUPPORTED_VIDEO_MIME_TYPES.has(mimeType)) {
+            setNotice('Detected "' + file.name + '" as ' + mimeType + ', but this format is not supported for full-media upload. Use MP4, MOV, WebM, MPEG, AVI, WMV, 3GP or FLV. MKV and other containers need conversion to MP4 first.');
+            return;
+        }
+        const maxBytes = geminiConfigured && user ? 1536 * 1024 * 1024 : 250 * 1024 * 1024;
+        if (file.size === 0) {
+            setNotice('The selected video file is empty. Choose another file.');
+            return;
+        }
+        if (file.size > maxBytes) {
+            setNotice(geminiConfigured && user
+                ? 'This file is larger than VidScope AI’s 1.5 GiB upload limit.'
+                : 'Basic preview is limited to 250 MiB. Sign in for original-file upload up to 1.5 GiB.');
+            return;
+        }
+        setUploading(true);
+        setUploadProgress(0);
+        setNotice('Detected video: ' + file.name + ' · ' + formatBytes(file.size) + ' · ' + mimeType + '. Preparing…');
+        try {
+            if (geminiConfigured && user) {
+                await uploadToGemini(file, 'video');
+            } else {
+                const result = await createVideoFrames(file, 5);
+                if (videoUrl) URL.revokeObjectURL(videoUrl);
+                const preview = await prepareVideoPreview(file);
+                setVideoUrl(preview.url);
+                setFrames(result.frames);
+                setSampleAudio(null);
+                setMedia({
+                    name: file.name,
+                    kind: 'video',
+                    mimeType,
+                    sizeBytes: file.size,
+                    duration: result.duration,
+                    width: result.width,
+                    height: result.height,
+                    engine: 'sampled'
+                });
+                setNotice(geminiConfigured
+                    ? 'Video detected. Sign in to upload the original file; this preview uses five sampled still frames only.'
+                    : 'Video detected. Five sampled still frames are ready. Sign in and configure the full-media provider to analyse the original recording.');
+            }
+        } catch (err) {
+            setNotice(getUserFacingError(err, 'VidScope detected the video but could not prepare it. Try MP4 (H.264) or WebM.'));
+        } finally {
+            setUploading(false);
+            setUploadProgress(0);
+        }
+    }
+
+    async function chooseAudio(file?: File) {
+        if (!file) return;
+        const mimeType = mimeFor(file);
+        if (!SUPPORTED_AUDIO_MIME_TYPES.has(mimeType)) {
+            setNotice('Detected "' + file.name + '" as ' + mimeType + ', but this audio format is not supported. Use MP3, WAV, M4A, AAC, OGG, OPUS or FLAC.');
+            return;
+        }
+        const maxBytes = geminiConfigured && user ? 1536 * 1024 * 1024 : 2 * 1024 * 1024;
+        if (file.size === 0) {
+            setNotice('The selected audio file is empty. Choose another file.');
+            return;
+        }
+        if (file.size > maxBytes) {
+            setNotice(geminiConfigured && user
+                ? 'This audio file is larger than VidScope AI’s 1.5 GiB upload limit.'
+                : 'Basic audio preview is limited to 2 MiB. Sign in for full-media audio upload.');
+            return;
+        }
+        setUploading(true);
+        setUploadProgress(0);
+        setNotice('Detected audio: ' + file.name + ' · ' + formatBytes(file.size) + ' · ' + mimeType + '. Preparing…');
+        try {
+            if (geminiConfigured && user) {
+                await uploadToGemini(file, 'audio');
+            } else {
+                const result = await readAudioFile(file, 2 * 1024 * 1024);
+                setMedia({
+                    name: file.name,
+                    kind: 'audio',
+                    mimeType,
+                    sizeBytes: file.size,
+                    engine: 'sampled'
+                });
+                setSampleAudio(result);
+                setFrames([]);
+                setNotice('Audio detected and ready for limited preview. Sign in and use full-media upload for longer recordings.');
+            }
+        } catch (err) {
+            setNotice(getUserFacingError(err, 'VidScope detected the audio but could not prepare it.'));
+        } finally {
+            setUploading(false);
+            setUploadProgress(0);
+        }
+    }
+
+    async function addSourceUrl() {
+        const value = sourceUrlInput.trim();
+        if (!value) return;
+        if (!geminiConfigured) {
+            setNotice('YouTube link analysis requires the Gemini provider to be configured.');
+            return;
+        }
+        if (!user) {
+            setNotice('Sign in to analyse YouTube links.');
+            return;
+        }
+        try {
+            const urlSession = await api.post('/api/media/url-session', { url: value });
+            const assetId = urlSession.data?.assetId;
+            if (typeof assetId !== 'string') {
+                setNotice('The backend could not create a private YouTube reference.');
+                return;
+            }
+            if (videoUrl) URL.revokeObjectURL(videoUrl);
+            setVideoUrl('');
+            setFrames([]);
+            setSampleAudio(null);
+            setInteractionId('');
+            setMedia({
+                name: new URL(value).hostname,
+                kind: 'video',
+                mimeType: 'video/mp4',
+                sizeBytes: 0,
+                assetId,
+                sourceUrl: value,
+                engine: 'gemini'
+            });
+            setSourceUrlInput('');
+            setNotice('YouTube video reference attached. Access is checked by Gemini when you ask your first question.');
+        } catch (err) {
+            setNotice(err instanceof Error ? err.message : 'Could not attach this YouTube URL.');
+        }
+    }
+
+    async function removeMedia(): Promise<boolean> {
+        const current = media;
+        setMedia(null);
+        setFrames([]);
+        setSampleAudio(null);
+        setInteractionId('');
+        setPendingInteractionId('');
+        setPendingAssetId('');
+        setPendingPrompt('');
+        setPendingSource('');
+        if (videoUrl) URL.revokeObjectURL(videoUrl);
+        setVideoUrl('');
+        let cleanupConfirmed = true;
+        if (current?.engine === 'gemini' && current.assetId && user) {
+            try {
+                const response = await api.post('/api/media/delete', { assetId: current.assetId });
+                cleanupConfirmed = Boolean(response.data?.deleted);
+            } catch {
+                cleanupConfirmed = false;
+            }
+        }
+        setNotice(cleanupConfirmed
+            ? 'Media detached and provider deletion confirmed.'
+            : 'Media detached locally, but provider deletion could not be confirmed. The provider controls automatic expiry.');
+        return cleanupConfirmed;
+    }
+
+    function resetChat() {
+        void removeMedia();
+        setMessages([]);
+        setDraft('');
+        setPendingPrompt('');
+        setPendingSource('');
+        setPendingAssetId('');
+        setNotice('');
+        setSidebarOpen(false);
+    }
+
+    async function pollInteraction(id: string, assetId: string, rounds = 3): Promise<string | null> {
+        for (let attempt = 0; attempt < rounds; attempt += 1) {
+            await sleep(10000);
+            const response = await api.post('/api/media/interaction-status', { interactionId: id, assetId });
+            const status = String(response.data?.status || 'unknown');
+            if (status === 'completed') {
+                const answer = response.data?.answer;
+                if (typeof answer !== 'string' || !answer.trim()) throw new Error('The provider completed the request without returning readable text.');
+                return answer;
+            }
+            if (status === 'failed') throw new Error(response.data?.error || 'The provider could not complete the analysis.');
+        }
+        return null;
+    }
+
+    async function resumePending() {
+        if (!pendingInteractionId || !pendingAssetId || loading) return;
+        setLoading(true);
+        setNotice('Checking the long-running media analysis…');
+        try {
+            const response = await api.post('/api/media/interaction-status', { interactionId: pendingInteractionId, assetId: pendingAssetId });
+            const status = String(response.data?.status || 'unknown');
+            if (status === 'completed' && typeof response.data?.answer === 'string' && response.data.answer.trim()) {
+                setMessages(current => [...current, {
+                    id: makeId(), role: 'assistant', content: response.data.answer,
+                    time: getTime(), mediaNote: 'Full media analysis'
+                }]);
+                setInteractionId(pendingInteractionId);
+                setPendingInteractionId('');
+                setPendingPrompt('');
+                setPendingSource('');
+                setPendingAssetId('');
+                setNotice('Analysis completed.');
+            } else if (status === 'failed') {
+                setPendingInteractionId('');
+                setPendingAssetId('');
+                setPendingPrompt('');
+                setPendingSource('');
+                setNotice(response.data?.error || 'The provider failed this analysis. Please retry.');
+            } else {
+                setNotice('The analysis is still running. Check again in a little while.');
+            }
+        } catch (err) {
+            setNotice(err instanceof Error ? err.message : 'Could not check analysis status.');
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    async function sendMessage(value?: string) {
+        const text = (value ?? draft).trim();
+        if (!text || loading || uploading) return;
+        const userMessage: ChatMessage = {
+            id: makeId(), role: 'user', content: text, time: getTime()
+        };
+        const nextMessages = [...messages, userMessage];
+        setMessages(nextMessages);
+        setDraft('');
+        setLoading(true);
+        setNotice('');
+        try {
+            if (pendingInteractionId) throw new Error('A media analysis is still running. Check its status before sending another question.');
+            if (media?.engine === 'gemini' && media.assetId) {
+                if (!user) throw new Error('Sign in to use full-media analysis.');
+                const conversation = nextMessages.slice(-8).map(item => item.role.toUpperCase() + ': ' + item.content).join('\n');
+                const prompt = interactionId
+                    ? text
+                    : 'Answer the user using the complete uploaded media. Be comprehensive but factual. When possible, cite timestamps. Distinguish audio, visual, metadata and inference. Conversation:\n' + conversation;
+                const started = await api.post('/api/media/interactions', {
+                    assetId: media.assetId,
+                    previousInteractionId: interactionId || undefined,
+                    prompt
+                });
+                if (started.data?.status && started.data.status !== 'in_progress' && started.data.status !== 'queued') {
+                    if (started.data.status === 'processing') throw new Error('The media is still being processed by the provider. Try again shortly.');
+                }
+                const id = String(started.data?.interactionId || '');
+                if (!id) throw new Error('The provider did not create an analysis task.');
+                const immediate = typeof started.data?.answer === 'string' ? started.data.answer.trim() : '';
+                const answer = immediate || await pollInteraction(id, media.assetId, 3);
+                if (answer) {
+                    setMessages(current => [...current, {
+                        id: makeId(), role: 'assistant', content: answer, time: getTime(),
+                        mediaNote: 'Full video/audio analysis'
+                    }]);
+                    setInteractionId(id);
+                    setPendingInteractionId('');
+                    setNotice('Answer generated from the provider-native full media input.');
+                } else {
+                    setPendingInteractionId(id);
+                    setPendingPrompt(text);
+                    setPendingSource(media.name);
+                    setPendingAssetId(media.assetId);
+                    setNotice('The provider is still analysing the full media. Use Check analysis to retrieve the answer without uploading again.');
+                }
+            } else {
+                const response = await api.post('/api/chat', {
+                    prompt: text,
+                    messages: nextMessages.slice(-10).map(message => ({
+                        role: message.role, content: message.content
+                    })),
+                    frames,
+                    audio: sampleAudio,
+                    mediaName: media?.name || '',
+                    mediaDuration: media?.duration,
+                    mediaWidth: media?.width,
+                    mediaHeight: media?.height
+                });
+                const answer = response.data?.answer;
+                if (typeof answer !== 'string' || !answer.trim()) throw new Error('The AI service returned an empty response.');
+                setMessages(current => [...current, {
+                    id: makeId(), role: 'assistant', content: answer, time: getTime(),
+                    mediaNote: frames.length ? 'Sampled frames' : sampleAudio ? 'Audio preview' : 'General chat'
+                }]);
+            }
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'The request failed. Please retry.';
+            setNotice(message);
+            setMessages(current => current.filter(item => item.id !== userMessage.id));
+            setDraft(text);
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    function exportConversation() {
+        const content = [
+            '# VidScope AI conversation',
+            media ? '**Media:** ' + media.name : '',
+            '**Exported:** ' + new Date().toLocaleString(),
+            '',
+            ...messages.map(item => '## ' + (item.role === 'user' ? 'You' : 'VidScope AI') + ' · ' + item.time + '\n\n' + item.content)
+        ].filter(Boolean).join('\n\n');
+        const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'vidscope-conversation.md';
+        link.click();
+        URL.revokeObjectURL(url);
+    }
+
+    function onComposerKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+        if (event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault();
+            void sendMessage();
+        }
+    }
+
+    const hasMedia = Boolean(media);
+    const showWelcome = messages.length === 0;
+
+    return (
+        <div className="app-shell">
+            <aside className={'sidebar ' + (sidebarOpen ? 'sidebar-open' : '')}>
+                <div className="brand-row">
+                    <div className="brand-mark"><Film size={19} strokeWidth={2.4} /></div>
+                    <div><div className="brand-name">vidscope<span>AI</span></div><div className="brand-caption">VIDEO INTELLIGENCE</div></div>
+                    <button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button>
+                </div>
+                <button className="new-chat-button" onClick={resetChat}><Plus size={17} /> New conversation</button>
+                <div className="sidebar-section-label">WORKSPACE</div>
+                <button className="nav-item active" onClick={() => setSidebarOpen(false)}><MessageCircle size={17} /> AI assistant <span className="nav-dot" /></button>
+                <button className="nav-item" onClick={() => setNotice('This conversation keeps its media context until you remove it or start a new conversation.')}><Film size={17} /> Video understanding</button>
+                <button className="nav-item" onClick={() => setNotice('Cross-library search is a planned extension; this version searches within the attached media conversation.')}><Search size={17} /> Search across library <span className="soon-label">NEXT</span></button>
+                <div className="sidebar-divider" />
+                <div className="sidebar-section-label">RECENT</div>
+                {messages.length ? (
+                    <button className="recent-item" onClick={() => setSidebarOpen(false)}><MessageCircle size={15} /><span>{messages.find(item => item.role === 'user')?.content.slice(0, 28) || 'Current conversation'}</span></button>
+                ) : <div className="empty-history">Your current conversation will appear here.</div>}
+                <div className="sidebar-spacer" />
+                <div className="privacy-card"><div className="privacy-icon"><ShieldCheck size={17} /></div><div><strong>Media control</strong><p>Uploaded provider files are temporary (up to 48 hours) and can be deleted earlier from this conversation. They are not a permanent library.</p></div></div>
+                <div className="sidebar-footer"><span className="status-dot" /> {geminiConfigured ? 'Full-media provider ready' : 'Basic AI mode'} <span>•</span> <span>{authReady ? 'Account ready' : 'Checking account'}</span></div>
+            </aside>
+
+            {sidebarOpen && <button className="mobile-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close navigation" />}
+
+            <main className="main-panel">
+                <header className="topbar">
+                    <div className="topbar-left">
+                        <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu"><Menu size={19} /></button>
+                        <div className="breadcrumb">Workspace <span>/</span> <strong>AI assistant</strong></div>
+                    </div>
+                    <div className="topbar-actions">
+                        <div className="availability"><span className="status-dot" /> Online</div>
+                        {user ? (
+                            <button className="account-button" onClick={() => void signOut()} title="Sign out"><UserRound size={15} /> {user.name || user.email || 'Account'} <LogOut size={13} /></button>
+                        ) : (
+                            <button className="account-button" onClick={() => void signIn()} disabled={!authReady}><LockKeyhole size={14} /> Sign in</button>
+                        )}
+                        <button className="help-button" onClick={() => setNotice('Full-media mode uploads your original file to Gemini Files and analyses it with the model. Basic mode samples five still frames. Public YouTube watch, Shorts, Live and youtu.be links are supported. Direct third-party media URLs and private Instagram/TikTok share pages are not imported.')}><CircleHelp size={16} /> Help</button>
+                        <div className="avatar">V</div>
+                    </div>
+                </header>
+
+                <section className="workspace">
+                    {showWelcome ? (
+                        <div className="welcome-wrap">
+                            <div className="eyebrow"><span className="eyebrow-spark"><Sparkles size={13} /></span> MULTIMODAL AI WORKSPACE</div>
+                            <h1>Understand every <span>frame.</span><br />Ask anything.</h1>
+                            <p className="welcome-subtitle">Keep normal AI chat and add full-media understanding for videos, audio, scenes, speech and on-screen content.</p>
+
+                            <div className="provider-strip">
+                                <div className={'provider-state ' + (geminiConfigured ? 'ready' : '')}><span className="status-dot" /> {geminiConfigured ? 'Full-media provider configured' : 'Basic AI provider active'}</div>
+                                <span>{user ? 'Signed in' : 'Sign in for full media'}</span>
+                            </div>
+
+                            <div className="upload-card">
+                                <div className="upload-card-top">
+                                    <div className="upload-symbol"><UploadCloud size={23} /></div>
+                                    <div className="upload-copy"><strong>Add video or audio to your conversation</strong><span>Upload the original media for full AI analysis where configured.</span></div>
+                                    <span className="local-badge"><ShieldCheck size={13} /> Secure upload</span>
+                                </div>
+                                <div className="drop-actions">
+                                    <button className="upload-choice primary" onClick={() => videoInput.current?.click()} disabled={uploading}><FileVideo size={17} /> {uploading ? 'Processing upload…' : 'Choose video'}</button>
+                                    <button className="upload-choice secondary" onClick={() => audioInput.current?.click()} disabled={uploading}><FileAudio size={17} /> Choose audio</button>
+
+                                </div>
+                                <div className="upload-footnote">Full-media mode: up to 1.5 GiB · MP4, MOV, WebM, MPEG, AVI, WMV, 3GP, FLV and supported audio formats · Basic preview: 250 MiB video / 2 MiB audio</div>
+                            </div>
+
+                            <div className="source-card">
+                                <div className="source-title"><Link2 size={16} /> Or analyse a public YouTube link</div>
+                                <div className="source-row">
+                                    <input value={sourceUrlInput} onChange={event => setSourceUrlInput(event.target.value)} placeholder="Paste a YouTube URL or direct HTTPS media URL…" onKeyDown={event => { if (event.key === 'Enter') void addSourceUrl(); }} />
+                                    <button className="source-submit" onClick={() => void addSourceUrl()} disabled={!sourceUrlInput.trim()}><ArrowRight size={16} /> Use link</button>
+                                </div>
+                                <p>Public YouTube watch, Shorts, Live and youtu.be links are supported. Upload MP4, MOV, WebM, MP3 or WAV files directly from your device. Instagram/TikTok share-page extraction is not enabled.</p>
+                            </div>
+
+                            {media && (
+                                <div className="media-selection">
+                                    <div className="media-chip">
+                                        {media.kind === 'video' ? <Film size={15} /> : <Headphones size={15} />}
+                                        <span>{media.name}<small>{media.sizeBytes ? formatBytes(media.sizeBytes) : 'Public link'} · {media.engine === 'gemini' ? 'Full media' : 'Sampled preview'}{media.duration ? ' · ' + formatDuration(media.duration) : ''}</small></span>
+                                        <button onClick={() => void removeMedia()} aria-label="Remove media"><X size={14} /></button>
+                                    </div>
+                                    {videoUrl && <video className="video-preview" src={videoUrl} controls playsInline />}
+                                </div>
+                            )}
+
+                            {notice && <div className="notice-line"><CircleHelp size={14} /> {notice}</div>}
+
+                            <div className="suggestion-heading">TRY ASKING</div>
+                            <div className="suggestion-grid">
+                                {suggestions.map(item => {
+                                    const Icon = item.icon;
+                                    return <button className="suggestion-card" key={item.title} onClick={() => { setDraft(item.title + (hasMedia ? '' : ' — ')); composer.current?.focus(); }}>
+                                        <div className="suggestion-icon"><Icon size={17} /></div><strong>{item.title}</strong><span>{item.detail}</span><ArrowRight size={15} className="suggestion-arrow" />
+                                    </button>;
+                                })}
+                            </div>
+                            <div className="welcome-bottom"><ShieldCheck size={14} /> Full media is processed by the configured provider; basic previews send only sampled frames/audio.</div>
+                        </div>
+                    ) : (
+                        <div className="conversation-wrap">
+                            <div className="conversation-header">
+                                <div><div className="eyebrow compact"><Sparkles size={12} /> VIDSCOPE CONVERSATION</div><h2>{media?.name || 'New conversation'}</h2></div>
+                                <div className="conversation-actions">
+                                    <button className="text-action" onClick={exportConversation}><Download size={15} /> Export</button>
+                                    <button className="text-action" onClick={resetChat}><Plus size={15} /> New chat</button>
+                                </div>
+                            </div>
+                            {media && <div className="context-strip">
+                                <div className="context-icon">{media.kind === 'video' ? <Film size={16} /> : <Headphones size={16} />}</div>
+                                <div><strong>{media.engine === 'gemini' ? 'Full-media context attached' : 'Sampled preview attached'}</strong><span>{media.engine === 'gemini' ? 'Original media file · provider-native analysis' : frames.length + ' timestamped frames · limited audio input'}{media.duration ? ' · ' + formatDuration(media.duration) : ''}</span></div>
+                                <button onClick={() => void removeMedia()} title="Remove media"><Trash2 size={15} /></button>
+                            </div>}
+                            <div className="message-list">
+                                {messages.map(message => (
+                                    <div className={'message-row ' + message.role} key={message.id}>
+                                        <div className={'message-avatar ' + message.role}>{message.role === 'assistant' ? <Sparkles size={16} /> : 'Y'}</div>
+                                        <div className="message-body">
+                                            <div className="message-meta"><strong>{message.role === 'assistant' ? 'VidScope AI' : 'You'}</strong><span>{message.time}</span>{message.mediaNote && <span className="message-tag">{message.mediaNote}</span>}</div>
+                                            <div className="message-content">{message.content}</div>
+                                        </div>
+                                    </div>
+                                ))}
+                                {loading && <div className="message-row assistant"><div className="message-avatar assistant"><Sparkles size={16} /></div><div className="message-body"><div className="message-meta"><strong>VidScope AI</strong><span>Working</span></div><div className="typing-indicator"><i /><i /><i /><span>Analysing media and preparing a grounded answer…</span></div></div></div>}
+                                <div ref={bottomRef} />
+                            </div>
+                            {pendingInteractionId && <div className="pending-card"><div><Clock3 size={16} /><span><strong>Full-media analysis is still running</strong><small>{pendingSource || 'Media'} · {pendingPrompt}</small></span></div><button className="source-submit" onClick={() => void resumePending()} disabled={loading}><Activity size={15} /> Check analysis</button></div>}
+                            {notice && <div className="notice-line conversation-notice"><CircleHelp size={14} /> {notice}</div>}
+                        </div>
+                    )}
+                </section>
+
+                <footer className="composer-area">
+                    <input
+                        ref={videoInput}
+                        type="file"
+                        accept="video/*,.mp4,.mov,.webm,.avi,.wmv,.mpg,.mpeg,.3gp,.flv,.m4v"
+                        hidden
+                        onChange={event => {
+                            const selected = event.currentTarget.files?.[0];
+                            event.currentTarget.value = '';
+                            void chooseVideo(selected);
+                        }}
+                    />
+                    <input
+                        ref={audioInput}
+                        type="file"
+                        accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac"
+                        hidden
+                        onChange={event => {
+                            const selected = event.currentTarget.files?.[0];
+                            event.currentTarget.value = '';
+                            void chooseAudio(selected);
+                        }}
+                    />
+                    {uploading && (
+                        <div className="upload-progress" role="status" aria-live="polite">
+                            <div className="upload-progress-label">
+                                <span>{uploadProgress >= 100 ? 'Upload complete · Gemini is preparing your media…' : uploadProgress > 0 ? 'Sending original media through VidScope’s secure upload service…' : 'Preparing selected media…'}</span>
+                                <strong>{uploadProgress > 0 ? uploadProgress + '%' : ''}</strong>
+                            </div>
+                            <progress max={100} value={uploadProgress} />
+                            <small>Keep this tab open until the upload finishes. Media is sent in authenticated, resumable 3 MiB chunks; keep this tab open.</small>
+                        </div>
+                    )}
+                    {media && <div className="composer-attachments"><span>{media.kind === 'video' ? <Film size={13} /> : <AudioLines size={13} />} {media.name}</span><button onClick={() => void removeMedia()} aria-label="Remove attachment"><X size={13} /></button></div>}
+                    <div className="composer-box">
+                        <div className="composer-toolbar">
+                            <div className="attach-menu-wrap">
+                                <button className="composer-icon-button" onClick={() => setAttachOpen(!attachOpen)} aria-label="Attach media"><Paperclip size={17} /></button>
+                                {attachOpen && <div className="attach-popover"><button onClick={() => { setAttachOpen(false); videoInput.current?.click(); }}><FileVideo size={16} /> Add video</button><button onClick={() => { setAttachOpen(false); audioInput.current?.click(); }}><FileAudio size={16} /> Add audio</button></div>}
+                            </div>
+                            <span className="composer-mode"><Sparkles size={13} /> {media?.engine === 'gemini' ? 'Full-media AI' : media ? 'Media preview chat' : 'General AI chat'}</span>
+                            <span className="composer-hint">Enter to send · Shift + Enter for new line</span>
+                        </div>
+                        <textarea ref={composer} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={onComposerKeyDown} placeholder={media ? 'Ask anything about your media…' : 'Message VidScope AI…'} rows={2} maxLength={6000} disabled={loading || uploading} />
+                        <div className="composer-bottom">
+                            <div className="composer-disclaimer"><ShieldCheck size={13} /> AI can make mistakes. Verify important details.</div>
+                            <button className="send-button" onClick={() => void sendMessage()} disabled={!draft.trim() || loading || uploading} aria-label="Send message">
+                                {loading ? <LoaderCircle size={16} className="spin-icon" /> : <Send size={16} />}
+                            </button>
+                        </div>
+                    </div>
+                    <div className="composer-legal">VidScope AI · Full-media analysis requires sign-in and is subject to fair-use limits.</div>
+                </footer>
+            </main>
+        </div>
+    );
+}
