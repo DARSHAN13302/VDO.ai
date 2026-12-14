@@ -1,0 +1,139 @@
+from __future__ import annotations
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+import httpx
+from fastapi.testclient import TestClient
+from app import ForensicsRunner, JobStore, Settings, create_app
+
+SECRET = "vdoai-test-secret-that-is-at-least-32-bytes"
+JOB_ID = "forensics_11111111111111111111111111111111"
+ASSET_ID = "asset_22222222222222222222222222222222"
+GATEWAY = "https://api-v2.appdeploy.ai/app/test/api/internal/forensics/source-chunk"
+CALLBACK = "https://api-v2.appdeploy.ai/app/test/api/internal/forensics/result"
+CHUNK = b"small deterministic test media"
+
+
+def fake_report(path: Path, timeout_seconds: int = 10) -> dict:
+    data = path.read_bytes()
+    return {
+        "schema_version": "1.0", "product": "VDO.ai",
+        "input": {"filename": path.name, "size_bytes": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest(), "hash_algorithm": "SHA-256"},
+        "integrity_check": {"stable_during_inspection": True, "note": "stable"},
+        "tool": {"name": "FFprobe", "version": "fixture"},
+        "summary": {"container_format_names": "fixture", "duration_seconds": "1.0",
+                    "stream_counts": {"video": 1, "audio": 0}},
+        "streams": [{"index": 0, "codec_type": "video"}],
+        "chapters": [], "programs": [], "subtitles": [], "attachments": [],
+        "protection_indicators": {"status": "not_observed_by_ffprobe", "indicators": []},
+        "warnings": [], "limitations": [],
+    }
+
+
+class WorkerServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.data_dir = Path(self.temp.name)
+        self.settings = Settings(shared_secret=SECRET, data_dir=self.data_dir,
+            allowed_gateway_hosts=frozenset({"api-v2.appdeploy.ai"}),
+            allowed_storage_suffixes=(".example.com",), callback_attempts=1)
+
+    def payload(self, digest: str | None = None) -> dict:
+        return {"job_id": JOB_ID, "asset_id": ASSET_ID, "total_bytes": len(CHUNK),
+            "chunk_bytes": 3 * 1024 * 1024, "chunk_count": 1,
+            "chunk_sha256": [digest or hashlib.sha256(CHUNK).hexdigest()],
+            "source_gateway_url": GATEWAY, "result_callback_url": CALLBACK,
+            "original_name": "sample.mp4", "mime_type": "video/mp4"}
+
+    def test_api_requires_shared_token(self):
+        app = create_app(self.settings, start_worker=False)
+        with TestClient(app) as client:
+            response = client.post("/v1/jobs", json=self.payload())
+        self.assertEqual(response.status_code, 401)
+
+    def test_job_submission_is_idempotent_but_rejects_payload_reuse(self):
+        store = JobStore(self.data_dir)
+        row, created = store.enqueue(self.payload())
+        self.assertTrue(created)
+        again, created_again = store.enqueue(self.payload())
+        self.assertFalse(created_again)
+        self.assertEqual(row["job_id"], again["job_id"])
+        changed = self.payload()
+        changed["original_name"] = "different.mp4"
+        with self.assertRaises(ValueError):
+            store.enqueue(changed)
+
+    def test_invalid_gateway_host_is_rejected(self):
+        app = create_app(self.settings, start_worker=False)
+        payload = self.payload()
+        payload["source_gateway_url"] = "https://127.0.0.1/private"
+        with TestClient(app) as client:
+            response = client.post("/v1/jobs", json=payload,
+                headers={"Authorization": "Bearer " + SECRET})
+        self.assertEqual(response.status_code, 422)
+
+    def test_runner_downloads_verifies_inspects_and_publishes(self):
+        callbacks = []
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/source-chunk"):
+                return httpx.Response(200, json={"chunkIndex": 0, "sizeBytes": len(CHUNK),
+                    "sha256": hashlib.sha256(CHUNK).hexdigest(),
+                    "downloadUrl": "https://objects.example.com/chunk-0"})
+            if request.url.host == "objects.example.com":
+                return httpx.Response(200, content=CHUNK)
+            if request.url.path.endswith("/result"):
+                callbacks.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(200, json={"stored": True})
+            return httpx.Response(404)
+
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        job = store.claim_next()
+        runner = ForensicsRunner(self.settings, store, inspector=fake_report,
+                                  transport=httpx.MockTransport(handler))
+        runner.process(job)
+        saved = store.get(JOB_ID)
+        self.assertEqual(saved["status"], "completed")
+        self.assertEqual(saved["progress_bytes"], len(CHUNK))
+        self.assertEqual(len(callbacks), 1)
+        self.assertTrue(callbacks[0]["report"]["acquisition"]["all_chunk_hashes_verified"])
+        self.assertEqual(callbacks[0]["report"]["input"]["sha256"], hashlib.sha256(CHUNK).hexdigest())
+
+    def test_runner_rejects_chunk_hash_mismatch(self):
+        callbacks = []
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/source-chunk"):
+                return httpx.Response(200, json={"chunkIndex": 0, "sizeBytes": len(CHUNK),
+                    "sha256": hashlib.sha256(CHUNK).hexdigest(),
+                    "downloadUrl": "https://objects.example.com/chunk-0"})
+            if request.url.host == "objects.example.com":
+                return httpx.Response(200, content=CHUNK)
+            if request.url.path.endswith("/result"):
+                callbacks.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(200)
+            return httpx.Response(404)
+
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload(digest="0" * 64))
+        job = store.claim_next()
+        runner = ForensicsRunner(self.settings, store, inspector=fake_report,
+                                  transport=httpx.MockTransport(handler))
+        runner.process(job)
+        saved = store.get(JOB_ID)
+        self.assertEqual(saved["status"], "failed")
+        self.assertEqual(saved["error_code"], "source_manifest_hash_mismatch")
+        self.assertEqual(callbacks[0]["status"], "failed")
+
+    def test_cancel_queued_job(self):
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        self.assertEqual(store.request_cancel(JOB_ID), "cancelled")
+        self.assertEqual(store.get(JOB_ID)["status"], "cancelled")
+
+
+if __name__ == "__main__":
+    unittest.main()

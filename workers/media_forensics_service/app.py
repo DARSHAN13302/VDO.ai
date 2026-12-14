@@ -1,0 +1,467 @@
+from __future__ import annotations
+import hashlib
+import hmac
+import ipaddress
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+from analyze import inspect_media
+
+LOG = logging.getLogger("vdoai.forensics")
+JOB_ID_RE = re.compile(r"^forensics_[a-f0-9]{32}$")
+SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+MAX_CHUNK_BYTES = 3 * 1024 * 1024
+MAX_JOB_BYTES = 1536 * 1024 * 1024
+MAX_CHUNKS = (MAX_JOB_BYTES + MAX_CHUNK_BYTES - 1) // MAX_CHUNK_BYTES
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class Settings:
+    shared_secret: str
+    data_dir: Path = Path(os.environ.get("VDOAI_WORKER_DATA_DIR", "/data"))
+    max_chunk_bytes: int = MAX_CHUNK_BYTES
+    ffprobe_timeout_seconds: int = 3600
+    allowed_gateway_hosts: frozenset[str] = field(default_factory=lambda: frozenset(
+        value.strip().lower()
+        for value in os.environ.get("VDOAI_APPDEPLOY_API_HOSTS", "api-v2.appdeploy.ai").split(",")
+        if value.strip()
+    ))
+    allowed_storage_suffixes: tuple[str, ...] = field(default_factory=lambda: tuple(
+        value.strip().lower()
+        for value in os.environ.get("VDOAI_STORAGE_HOST_SUFFIXES", ".amazonaws.com,.appdeploy.ai").split(",")
+        if value.strip()
+    ))
+    poll_seconds: float = 0.5
+    callback_attempts: int = 4
+
+
+class JobCreate(BaseModel):
+    job_id: str = Field(pattern=r"^forensics_[a-f0-9]{32}$")
+    asset_id: str = Field(pattern=r"^asset_[a-f0-9]{32}$")
+    total_bytes: int = Field(gt=0, le=MAX_JOB_BYTES)
+    chunk_bytes: int = Field(gt=0, le=MAX_CHUNK_BYTES)
+    chunk_count: int = Field(gt=0, le=MAX_CHUNKS)
+    chunk_sha256: list[str]
+    source_gateway_url: str
+    result_callback_url: str
+    original_name: str = Field(min_length=1, max_length=180)
+    mime_type: str = Field(min_length=3, max_length=120)
+
+    def validate_manifest(self, settings: Settings) -> None:
+        expected_count = (self.total_bytes + self.chunk_bytes - 1) // self.chunk_bytes
+        if self.chunk_count != expected_count or len(self.chunk_sha256) != self.chunk_count:
+            raise ValueError("Chunk manifest count does not match the declared media size.")
+        if any(not SHA256_RE.fullmatch(value) for value in self.chunk_sha256):
+            raise ValueError("Every chunk manifest entry must be a SHA-256 digest.")
+        if self.chunk_bytes != settings.max_chunk_bytes:
+            raise ValueError("The configured upload chunk size is not supported.")
+        validate_gateway_url(self.source_gateway_url, settings.allowed_gateway_hosts)
+        validate_gateway_url(self.result_callback_url, settings.allowed_gateway_hosts)
+
+
+class JobStore:
+    """SQLite-backed durable queue; production requires a persistent /data volume."""
+
+    def __init__(self, data_dir: Path):
+        self.data_dir = data_dir
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.database = self.data_dir / "jobs.sqlite3"
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.database, timeout=30)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=FULL")
+        return connection
+
+    def _initialize(self) -> None:
+        with self._connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS jobs (
+                job_id TEXT PRIMARY KEY, asset_id TEXT NOT NULL, payload_json TEXT NOT NULL,
+                status TEXT NOT NULL, stage TEXT NOT NULL, progress_bytes INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                cancel_requested INTEGER NOT NULL DEFAULT 0, error_code TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            )""")
+            db.execute("""UPDATE jobs SET status='queued',stage='queued',updated_at=?
+                WHERE status IN ('running','downloading','inspecting')""", (utc_now(),))
+
+    @staticmethod
+    def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        return dict(row) if row else None
+
+    def enqueue(self, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        job_id = payload["job_id"]
+        serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        now = utc_now()
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if row:
+                if row["payload_json"] != serialized:
+                    raise ValueError("Job ID already exists with different source metadata.")
+                return self._row(row) or {}, False
+            db.execute("""INSERT INTO jobs
+                (job_id,asset_id,payload_json,status,stage,progress_bytes,total_bytes,attempts,created_at,updated_at)
+                VALUES (?,?,?,'queued','queued',0,?,0,?,?)""",
+                (job_id, payload["asset_id"], serialized, payload["total_bytes"], now, now))
+            row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            return self._row(row) or {}, True
+
+    def get(self, job_id: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            return self._row(db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone())
+
+    def claim_next(self) -> dict[str, Any] | None:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+            if not row:
+                db.commit()
+                return None
+            db.execute("""UPDATE jobs SET status='running',stage='downloading',
+                attempts=attempts+1,updated_at=? WHERE job_id=? AND status='queued'""",
+                (utc_now(), row["job_id"]))
+            claimed = db.execute("SELECT * FROM jobs WHERE job_id=?", (row["job_id"],)).fetchone()
+            db.commit()
+            return self._row(claimed)
+
+    def update(self, job_id: str, *, status: str | None = None, stage: str | None = None,
+               progress_bytes: int | None = None, error_code: str | None = None,
+               clear_error: bool = False) -> None:
+        assignments = ["updated_at=?"]
+        values: list[Any] = [utc_now()]
+        for column, value in (("status", status), ("stage", stage), ("progress_bytes", progress_bytes),
+                              ("error_code", None if clear_error else error_code)):
+            if value is not None or (column == "error_code" and clear_error):
+                assignments.append(column + "=?")
+                values.append(value)
+        values.append(job_id)
+        with self._connect() as db:
+            db.execute("UPDATE jobs SET " + ",".join(assignments) + " WHERE job_id=?", values)
+
+    def request_cancel(self, job_id: str) -> str | None:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if not row:
+                db.commit()
+                return None
+            status = str(row["status"])
+            if status == "queued":
+                db.execute("UPDATE jobs SET status='cancelled',stage='cancelled',updated_at=? WHERE job_id=?",
+                           (utc_now(), job_id))
+                result = "cancelled"
+            elif status in {"completed", "failed", "cancelled"}:
+                result = status
+            else:
+                db.execute("UPDATE jobs SET cancel_requested=1,updated_at=? WHERE job_id=?",
+                           (utc_now(), job_id))
+                result = "cancel_requested"
+            db.commit()
+            return result
+
+    def is_cancelled(self, job_id: str) -> bool:
+        with self._connect() as db:
+            row = db.execute("SELECT cancel_requested,status FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            return bool(row and (row["cancel_requested"] or row["status"] == "cancelled"))
+
+
+def validate_gateway_url(value: str, allowed_hosts: frozenset[str]) -> str:
+    parts = urlsplit(value)
+    host = (parts.hostname or "").lower()
+    if (parts.scheme != "https" or not host or parts.username is not None or parts.password is not None
+        or parts.port not in (None, 443) or parts.query or parts.fragment or host not in allowed_hosts):
+        raise ValueError("Gateway URL must be HTTPS on an approved AppDeploy API host.")
+    return value
+
+
+def validate_download_url(value: str, allowed_suffixes: tuple[str, ...]) -> str:
+    parts = urlsplit(value)
+    host = (parts.hostname or "").lower()
+    if (parts.scheme != "https" or not host or parts.username is not None or parts.password is not None
+        or parts.port not in (None, 443) or parts.fragment or host == "localhost"
+        or host.endswith((".localhost", ".local", ".internal"))):
+        raise ValueError("Storage download URL is not an approved HTTPS URL.")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("IP-literal storage URLs are not allowed.")
+    if not any(host.endswith(suffix) for suffix in allowed_suffixes):
+        raise ValueError("Storage download host is not on the allowlist.")
+    return value
+
+
+def _auth_header_matches(value: str | None, secret: str) -> bool:
+    return bool(value and secret and hmac.compare_digest(value.strip(), "Bearer " + secret))
+
+
+def _source_filename(job_id: str) -> str:
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise ValueError("Invalid job ID.")
+    return job_id + ".media"
+
+
+class ForensicsRunner:
+    def __init__(self, settings: Settings, store: JobStore,
+                 inspector: Callable[..., dict[str, Any]] = inspect_media,
+                 transport: httpx.BaseTransport | None = None):
+        self.settings = settings
+        self.store = store
+        self.inspector = inspector
+        self.transport = transport
+
+    def _client(self) -> httpx.Client:
+        return httpx.Client(timeout=httpx.Timeout(connect=15, read=180, write=30, pool=30),
+                            follow_redirects=False, transport=self.transport)
+
+    def _download(self, payload: dict[str, Any], output_path: Path) -> tuple[str, int]:
+        digest = hashlib.sha256()
+        bytes_written = 0
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.unlink(missing_ok=True)
+        with self._client() as client, output_path.open("xb") as output:
+            for index in range(payload["chunk_count"]):
+                if self.store.is_cancelled(payload["job_id"]):
+                    raise RuntimeError("cancelled")
+                gateway = client.get(payload["source_gateway_url"],
+                    params={"jobId": payload["job_id"], "chunkIndex": str(index)},
+                    headers={"Authorization": "Bearer " + self.settings.shared_secret})
+                gateway.raise_for_status()
+                manifest = gateway.json()
+                if manifest.get("chunkIndex") != index:
+                    raise ValueError("source_manifest_index_mismatch")
+                expected_size = min(payload["chunk_bytes"],
+                    payload["total_bytes"] - index * payload["chunk_bytes"])
+                if manifest.get("sizeBytes") != expected_size:
+                    raise ValueError("source_manifest_size_mismatch")
+                expected_sha = payload["chunk_sha256"][index]
+                if manifest.get("sha256") != expected_sha:
+                    raise ValueError("source_manifest_hash_mismatch")
+                download_url = validate_download_url(str(manifest.get("downloadUrl") or ""),
+                    self.settings.allowed_storage_suffixes)
+                response = client.get(download_url)
+                response.raise_for_status()
+                chunk = response.content  # bounded to one authenticated 3 MiB object
+                if len(chunk) != expected_size:
+                    raise ValueError("source_chunk_size_mismatch")
+                if not hmac.compare_digest(hashlib.sha256(chunk).hexdigest(), expected_sha):
+                    raise ValueError("source_chunk_hash_mismatch")
+                output.write(chunk)
+                digest.update(chunk)
+                bytes_written += len(chunk)
+                self.store.update(payload["job_id"], status="running", stage="downloading",
+                    progress_bytes=bytes_written, clear_error=True)
+        if bytes_written != payload["total_bytes"]:
+            raise ValueError("source_total_size_mismatch")
+        return digest.hexdigest(), bytes_written
+
+    def _callback(self, client: httpx.Client, payload: dict[str, Any], body: dict[str, Any]) -> None:
+        last_error: Exception | None = None
+        for attempt in range(self.settings.callback_attempts):
+            try:
+                response = client.post(payload["result_callback_url"], json=body,
+                    headers={"Authorization": "Bearer " + self.settings.shared_secret})
+                response.raise_for_status()
+                return
+            except Exception as exc:
+                last_error = exc
+                if attempt + 1 < self.settings.callback_attempts:
+                    time.sleep(min(2 ** attempt, 8))
+        raise RuntimeError("result_callback_failed") from last_error
+
+    def process(self, job: dict[str, Any]) -> None:
+        payload = json.loads(job["payload_json"])
+        job_id = payload["job_id"]
+        input_path = self.settings.data_dir / "work" / _source_filename(job_id)
+        report_path = self.settings.data_dir / "reports" / (job_id + ".json")
+        input_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        input_path.unlink(missing_ok=True)
+        report_path.unlink(missing_ok=True)
+        try:
+            source_sha, total_bytes = self._download(payload, input_path)
+            if self.store.is_cancelled(job_id):
+                raise RuntimeError("cancelled")
+            self.store.update(job_id, status="running", stage="inspecting", progress_bytes=total_bytes)
+            report = self.inspector(input_path, timeout_seconds=self.settings.ffprobe_timeout_seconds)
+            input_info = report.get("input") if isinstance(report, dict) else None
+            if not isinstance(input_info, dict):
+                raise ValueError("ffprobe_report_missing_input")
+            if not hmac.compare_digest(str(input_info.get("sha256") or ""), source_sha):
+                raise ValueError("source_hash_changed_before_inspection")
+            if input_info.get("size_bytes") != total_bytes:
+                raise ValueError("ffprobe_report_size_mismatch")
+            if report.get("integrity_check", {}).get("stable_during_inspection") is not True:
+                raise ValueError("source_changed_during_inspection")
+            report["acquisition"] = {
+                "method": "authenticated_chunk_gateway", "asset_id": payload["asset_id"],
+                "source_sha256": source_sha, "source_bytes": total_bytes,
+                "chunk_count": payload["chunk_count"], "verified_chunk_count": payload["chunk_count"],
+                "all_chunk_hashes_verified": True, "downloaded_at": utc_now(),
+            }
+            report["chain_of_custody"] = {
+                "record_type": "application_maintained_event_log",
+                "events": [
+                    {"event": "worker_received_job", "at": job["created_at"]},
+                    {"event": "source_chunks_downloaded_and_hash_verified", "at": utc_now()},
+                    {"event": "ffprobe_inspection_completed", "at": utc_now()},
+                ],
+                "limitation": ("This is an application-maintained event record, not a certified "
+                               "or independently tamper-proof forensic chain of custody."),
+            }
+            serialized = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
+            if len(serialized.encode("utf-8")) > 5 * 1024 * 1024:
+                raise ValueError("report_size_limit_exceeded")
+            report_path.write_text(serialized, encoding="utf-8")
+            self.store.update(job_id, status="running", stage="publishing", progress_bytes=total_bytes)
+            with self._client() as client:
+                self._callback(client, payload, {
+                    "jobId": job_id, "status": "completed", "sourceSha256": source_sha,
+                    "sourceBytes": total_bytes, "verifiedChunkCount": payload["chunk_count"],
+                    "report": report,
+                })
+            self.store.update(job_id, status="completed", stage="completed",
+                              progress_bytes=total_bytes, clear_error=True)
+            report_path.unlink(missing_ok=True)
+        except RuntimeError as exc:
+            if str(exc) == "cancelled":
+                self.store.update(job_id, status="cancelled", stage="cancelled")
+            else:
+                self._publish_failure(payload, str(exc))
+        except Exception as exc:
+            code = str(exc) if str(exc) in {
+                "source_manifest_index_mismatch", "source_manifest_size_mismatch",
+                "source_manifest_hash_mismatch", "source_chunk_size_mismatch",
+                "source_chunk_hash_mismatch", "source_total_size_mismatch",
+                "source_hash_changed_before_inspection", "ffprobe_report_size_mismatch",
+                "source_changed_during_inspection", "report_size_limit_exceeded",
+            } else "media_inspection_failed"
+            LOG.warning("Forensics job %s failed with %s", job_id, code)
+            self._publish_failure(payload, code)
+        finally:
+            input_path.unlink(missing_ok=True)
+
+    def _publish_failure(self, payload: dict[str, Any], error_code: str) -> None:
+        try:
+            with self._client() as client:
+                self._callback(client, payload, {
+                    "jobId": payload["job_id"], "status": "failed", "errorCode": error_code,
+                })
+            self.store.update(payload["job_id"], status="failed", stage="failed", error_code=error_code)
+        except Exception:
+            self.store.update(payload["job_id"], status="callback_failed",
+                              stage="callback_failed", error_code="result_callback_failed")
+
+
+def _worker_loop(stop: threading.Event, store: JobStore, runner: ForensicsRunner,
+                 poll_seconds: float) -> None:
+    while not stop.is_set():
+        job = store.claim_next()
+        if job is None:
+            stop.wait(poll_seconds)
+        else:
+            runner.process(job)
+
+
+def create_app(settings: Settings | None = None, *, inspector: Callable[..., dict[str, Any]] = inspect_media,
+               transport: httpx.BaseTransport | None = None, start_worker: bool = True) -> FastAPI:
+    configuration = settings or Settings(shared_secret=os.environ.get("VDOAI_WORKER_SHARED_SECRET", ""))
+    store = JobStore(configuration.data_dir)
+    runner = ForensicsRunner(configuration, store, inspector=inspector, transport=transport)
+    stop = threading.Event()
+    thread: threading.Thread | None = None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        nonlocal thread
+        if start_worker:
+            thread = threading.Thread(target=_worker_loop,
+                args=(stop, store, runner, configuration.poll_seconds),
+                daemon=True, name="vdoai-forensics-queue")
+            thread.start()
+        yield
+        stop.set()
+        if thread:
+            thread.join(timeout=10)
+
+    app = FastAPI(title="VDO.ai Media Forensics Worker", version="1.0.0",
+        docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.job_store = store
+    app.state.runner = runner
+
+    def require_worker_token(value: str | None) -> None:
+        if len(configuration.shared_secret) < 32:
+            raise HTTPException(status_code=503, detail="Worker authentication is not configured.")
+        if not _auth_header_matches(value, configuration.shared_secret):
+            raise HTTPException(status_code=401, detail="Unauthorized.")
+
+    @app.get("/healthz")
+    async def health() -> dict[str, str]:
+        return {"status": "ok", "service": "vdoai-media-forensics"}
+
+    @app.get("/readyz")
+    async def ready() -> dict[str, str]:
+        if len(configuration.shared_secret) < 32:
+            raise HTTPException(status_code=503, detail="Worker authentication is not configured.")
+        return {"status": "ready", "queue": "sqlite"}
+
+    @app.post("/v1/jobs", status_code=202)
+    async def submit_job(request: JobCreate, authorization: str | None = Header(default=None)):
+        require_worker_token(authorization)
+        try:
+            request.validate_manifest(configuration)
+            row, created = store.enqueue(request.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"job_id": request.job_id, "status": row["status"], "created": created}
+
+    @app.get("/v1/jobs/{job_id}")
+    async def get_job(job_id: str, authorization: str | None = Header(default=None)):
+        require_worker_token(authorization)
+        if not JOB_ID_RE.fullmatch(job_id):
+            raise HTTPException(status_code=404, detail="Job not found.")
+        row = store.get(job_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return {
+            "job_id": job_id, "asset_id": row["asset_id"], "status": row["status"],
+            "stage": row["stage"], "progress_bytes": row["progress_bytes"],
+            "total_bytes": row["total_bytes"], "error_code": row["error_code"],
+            "updated_at": row["updated_at"],
+        }
+
+    @app.delete("/v1/jobs/{job_id}")
+    async def cancel_job(job_id: str, authorization: str | None = Header(default=None)):
+        require_worker_token(authorization)
+        if not JOB_ID_RE.fullmatch(job_id):
+            raise HTTPException(status_code=404, detail="Job not found.")
+        result = store.request_cancel(job_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return {"job_id": job_id, "status": result}
+
+    return app
+
+
+app = create_app()
