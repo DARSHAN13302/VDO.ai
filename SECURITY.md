@@ -1,44 +1,50 @@
-# Security Policy and Threat Model
+# VDO.ai Security Policy
 
-## Security objectives
+## Objectives
 
-Protect user media references, prevent cross-account access, keep provider credentials server-side, reduce abuse and make AI output limitations clear.
+Protect original media and analysis records, prevent cross-account access, isolate hostile media parsers, keep credentials server-side and report evidence without overstating certainty.
 
-## Implemented controls
+## Controls in the current MVP
 
-- Gemini API key is read only by backend code through AppDeploy encrypted secrets. Secret values are never returned by readiness routes or included in application logs.
-- Full-media endpoints require AppDeploy authentication.
-- Each media upload or public YouTube link receives a cryptographically random asset ID and an owner-bound metadata record.
-- A Gemini file is linked to that record only after its random provider display-name marker, MIME type and declared size are checked.
-- File status, analysis creation, interaction polling and deletion require the same owner-bound asset record.
-- Follow-up interaction IDs must match the last interaction ID stored for the owned asset.
-- URL intake forwards only approved YouTube hostnames; arbitrary third-party hosts, IP literals, custom ports and unknown media domains are not fetched by the application.
+- Gemini credentials are read only by backend code through encrypted AppDeploy secrets.
+- Full-media upload and analysis endpoints require authentication.
+- Uploads receive random asset IDs and account-bound metadata records.
+- Provider file identity is checked against the stored upload marker, MIME type and declared size.
+- File status, analysis creation, interaction polling and deletion use the account-owned asset record.
+- Follow-up interaction IDs must match the last interaction stored for the asset.
+- URL intake restricts provider fetching to approved public YouTube hostnames.
 - Upload and analysis limits are checked server-side.
-- Provider requests have explicit timeouts and bounded retries.
-- The browser sends small, ordered chunks only to authenticated VidScope endpoints. The backend forwards bytes to the Gemini resumable endpoint; the Gemini API key and temporary upload URL remain server-side.
-- Upload chunks are capped at 3 MiB, checked against the owner's asset record and confirmed byte offset, and the upload URL is restricted to the official Gemini upload host/path.
-- The fallback mode sends only sampled frames or a limited audio payload and is labelled as such.
+- Provider calls use timeouts and bounded retries.
+- Browser uploads use ordered chunks sent to authenticated VDO.ai endpoints; the Gemini key and temporary upload URL remain server-side.
+- Sampled-frame fallback is labelled as sampled rather than continuous video analysis.
 
-## Trust boundaries and sensitive data
+## Not implemented yet
 
-- Browser/device: original media file, browser object URLs and small temporary base64-encoded chunks.
-- Application backend: authenticated user identity, media asset ownership records, quotas, temporary Gemini upload URL and provider API key.
-- Gemini provider: uploaded media file and stored interaction context.
-- App database: quota metadata, account-owned references, confirmed upload offset and temporary provider upload-session URL; original media bytes are not stored in the app database.
+- Isolated FFmpeg/FFprobe worker or malware quarantine pipeline.
+- SHA-256 evidence manifests and post-upload hash verification.
+- C2PA signature/manifest validation.
+- Embedded attachment extraction, general file carving or steganography checks.
+- Encryption/DRM signalling report or authorized-key decryption workflow.
+- Multipart object storage above the current 1.5 GiB app cap.
+- Job queue, worker autoscaling, per-tenant storage quotas and lifecycle cleanup for large media.
+- Formal CSP/security-header review, SBOM/dependency scanning, SAST/DAST and independent penetration testing.
+- App-owned Terms of Service and Privacy Policy.
 
-## Data lifecycle
+## Mandatory media-worker safeguards
 
-- Removing a media item asks Gemini Files API to delete the provider file, then marks the account-owned asset record as deleted.
-- Gemini Files API retention is temporary and provider-controlled. Interactions are stored by the provider to support background processing and multi-turn context. The app does not promise permanent media or conversation retention.
-- YouTube source references are stored against the account-owned media record until removed.
+- Treat each upload as hostile, regardless of extension or declared MIME.
+- Validate file signatures and parser output; filenames are untrusted.
+- Run parsers in unprivileged, resource-limited containers with no network by default.
+- Never execute embedded attachments, subtitle scripts, playlists or extracted files.
+- Do not fetch arbitrary external URLs from metadata or playlists; prevent SSRF and local-network access.
+- Preserve the original and work on derived copies.
+- Store user-authorized encryption keys in short-lived access-controlled handling; never log them.
+- Do not attempt DRM bypass or unauthorized decryption.
+- Do not use media for model training without separate opt-in and an explicit retention policy.
+- Record timestamps, tool/model versions, parser errors, hashes and transformations for reproducibility.
 
-## Remaining security work before a public production launch
+## Engineering targets
 
-- Verify every AppDeploy database table/record policy and cross-user negative test against the live service.
-- Add provider interaction cancellation/deletion and retention cleanup for unfinished or expired assets.
-- Add edge/WAF rate limiting, abuse detection, bot protection and per-IP/account throttling for anonymous general chat.
-- Add a formal CSP, security-header review, dependency scanning, SBOM, secret scanning and automated SAST/DAST.
-- Complete an independent penetration test against OWASP ASVS 5.0.0 and OWASP API Security Top 10.
-- Publish app-owned Terms of Service and Privacy Policy before general public release.
+OWASP ASVS 5.0.0, OWASP API Security Top 10 (2023), NIST SP 800-218 SSDF, WCAG 2.2 AA and C2PA specifications where applicable. These are targets, not certifications or compliance claims.
 
-Report security issues privately to the project owner. Do not include provider keys, session cookies, signed upload URLs, user IDs or private media URLs in bug reports.
+Do not include API keys, access tokens, session cookies, signed upload URLs, private media URLs or encryption keys in public issues.

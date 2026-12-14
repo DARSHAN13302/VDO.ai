@@ -1,7 +1,7 @@
 {
-  "name": "VidScope AI — Video Understanding Assistant",
-  "short_name": "VidScope AI",
-  "description": "AI chat and full-media video/audio understanding",
+  "name": "VDO.ai — Multimodal Video Intelligence",
+  "short_name": "VDO.ai",
+  "description": "Evidence-aware AI understanding for video and audio.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

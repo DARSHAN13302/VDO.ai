@@ -226,7 +226,7 @@ async function createGeminiInteraction(key: string, payload: MediaBody, userId: 
     }
     input.push({
       type: 'text',
-      text: 'Continue the same media conversation. Use the previous video/audio context and answer this follow-up. Do not invent details. User request: ' + prompt,
+      text: 'Continue the same media conversation using the previously supplied video/audio context. Cite timestamps when the evidence supports them, distinguish observation from inference, and state uncertainty instead of inventing details. Do not claim file-level forensic checks that this application has not run. User request: ' + prompt,
     });
     sourceLabel = asset.originalName || 'Media conversation';
   } else if (asset.providerFileName) {
@@ -254,7 +254,7 @@ async function createGeminiInteraction(key: string, payload: MediaBody, userId: 
     });
     input.push({
       type: 'text',
-      text: 'Analyse the complete supplied ' + mediaType + ' asset. Give evidence-based answers and use timestamps where possible. Distinguish what is visible, what is audible, file metadata and inference. Never invent details. User request: ' + prompt,
+      text: 'Analyse the complete supplied ' + mediaType + ' asset. Use timestamps where possible. For broad review requests, organize the answer as: (1) concise overview, (2) chronological scene or event timeline, (3) observed visual content and actions, (4) on-screen text when legible, (5) spoken content and approximate speaker turns when audible, (6) non-speech sounds, (7) links between audio and visual events, and (8) uncertainties and blind spots. Separate direct observations from inferences. Never invent details or overstate transcript accuracy. Do not claim raw container/codec inspection, cryptographic hash verification, C2PA signature validation, embedded attachment extraction, steganography scanning, encryption/DRM detection or decryption; those tools are not yet integrated. User request: ' + prompt,
     });
     sourceLabel = asset.originalName || 'Uploaded media';
   } else if (asset.sourceUrl) {
@@ -343,7 +343,7 @@ async function createGeminiInteraction(key: string, payload: MediaBody, userId: 
 
 export const handler = router({
   'GET /api/_healthcheck': [
-    async () => json({ message: 'VidScope API ready' }),
+    async () => json({ message: 'VDO.ai API ready' }),
   ],
   'GET /api/provider/status': [
     async () => {
@@ -406,7 +406,7 @@ export const handler = router({
       ].filter(Boolean).join(' | ');
 
       const system = [
-        'You are VidScope AI, a careful multimodal assistant for general chat and media understanding.',
+        'You are VDO.ai, a careful multimodal assistant for general chat and media understanding.',
         'Answer naturally and helpfully. Support engineering, education, software, creative work and everyday questions.',
         'Analyse only evidence supplied. Distinguish observed facts, audio evidence, file metadata and reasonable inferences.',
         'Never invent dialogue, identities, objects, events, timestamps, codecs or quality measurements. State when evidence is insufficient.',
@@ -464,7 +464,7 @@ export const handler = router({
 
         const assetId = createAssetId();
         const safeName = originalName.replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 90) || 'media';
-        const providerDisplayName = 'vidscope-' + assetId.slice(6) + '-' + safeName;
+        const providerDisplayName = 'vdoai-' + assetId.slice(6) + '-' + safeName;
         const [stored] = await db.tx.add('media_usage', [{
           id: assetId,
           assetId,
@@ -512,7 +512,7 @@ export const handler = router({
         }], { patch: true });
         if (!sessionStored) return error('Could not secure the provider upload session. Please retry.', 503);
         // Never return the bearer-like resumable URL to the browser. Upload bytes
-        // through the authenticated VidScope backend to avoid provider CORS failures.
+        // through the authenticated VDO.ai backend to avoid provider CORS failures.
         return json({ assetId, maxBytes: MAX_MEDIA_UPLOAD_BYTES, chunkBytes: MAX_MEDIA_CHUNK_BYTES });
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : 'Unknown upload error';
@@ -633,7 +633,7 @@ export const handler = router({
           file: finalChunk ? { name: providerFileName } : null,
         });
       } catch {
-        return error('VidScope could not reach Gemini for this chunk. Retry the same chunk; confirmed upload progress has not been advanced.', 502);
+        return error('VDO.ai could not reach Gemini for this chunk. Retry the same chunk; confirmed upload progress has not been advanced.', 502);
       }
     },
   ],

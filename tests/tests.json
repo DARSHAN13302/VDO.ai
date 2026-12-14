@@ -9,9 +9,9 @@
       "file input same-file reselection",
       "video and audio attachment selection"
     ],
-    "description": "Verifies the device file pickers remain mounted and usable throughout both the welcome and conversation screens.",
+    "description": "Verifies VDO.ai keeps device file pickers available on the welcome and conversation screens.",
     "steps": [
-      "Open VidScope AI",
+      "Open VDO.ai",
       "Send one normal chat message",
       "Open the paperclip menu and choose Add video",
       "Select a supported MP4 file and verify a detected-file message appears",
@@ -20,61 +20,80 @@
     "expected": "The native file picker opens in both screens, the selected video is detected, and selecting the same file again triggers a fresh change event."
   },
   {
-    "name": "Full-media video upload reaches Gemini Files API",
+    "name": "Full-media video upload uses the authenticated backend proxy",
     "viewport": "desktop",
     "covers": [
       "authenticated full-media upload",
-      "MIME type normalization",
+      "MIME type validation",
       "provider upload URL kept server-side",
-      "same-origin backend-proxied resumable chunks",
-      "3 MiB chunk progress and retry behavior",
-      "Gemini file ACTIVE state",
-      "upload failure visibility"
+      "ordered resumable chunks",
+      "upload progress and retry behavior",
+      "provider processing state"
     ],
-    "description": "Verifies a supported user-selected video is transferred in ordered chunks through authenticated VidScope backend routes, without browser-to-Gemini CORS requests.",
+    "description": "Checks the secure upload workflow. This test does not substitute for a real provider-backed end-to-end upload.",
     "steps": [
-      "Sign in to VidScope AI",
+      "Sign in to VDO.ai",
       "Choose a supported MP4, MOV or WebM file below 1.5 GiB",
       "Observe authenticated 3 MiB chunk progress",
-      "Confirm the upload endpoint advances only after Gemini accepts a chunk",
-      "Wait for Gemini processing and ask for a timestamped summary"
+      "Confirm the upload endpoint advances only after the provider accepts a chunk",
+      "Wait for provider processing and ask for a timestamped summary"
     ],
-    "expected": "The browser never receives the Gemini upload URL or API key; the backend confirms each chunk offset, retries transient failures, the provider file reaches ACTIVE, and the original media can be analysed."
+    "expected": "The browser never receives the Gemini upload URL or API key; backend byte offsets are confirmed and upload/provider failures are visible."
   },
   {
-    "name": "Unsupported media type produces a clear recoverable error",
+    "name": "Broad media prompts request an evidence-aware answer",
+    "viewport": "desktop",
+    "covers": [
+      "complete media evidence prompt",
+      "visual and audible evidence separation",
+      "timestamped timeline guidance",
+      "visible text extraction prompt",
+      "forensic capability disclaimers"
+    ],
+    "description": "Verifies broad VDO.ai prompts cover scene, speech, visible text and uncertainty without claiming unavailable binary-forensics checks.",
+    "steps": [
+      "Attach a supported video using full-media mode",
+      "Choose Create a complete media evidence report",
+      "Review the answer for visual and audible sections, timestamp references and limitations",
+      "Ask a follow-up about a particular time range"
+    ],
+    "expected": "The assistant separates visual observations, audio observations and inference, includes timestamps when supported, and does not claim raw-file forensic tools ran."
+  },
+  {
+    "name": "Unsupported media type produces a recoverable error",
     "viewport": "desktop",
     "covers": [
       "unsupported MIME validation",
       "browser MIME and extension mismatch",
-      "same file re-selection",
+      "same-file reselection",
       "user-visible upload failure"
     ],
-    "description": "Verifies unsupported containers are identified instead of being silently ignored or appearing to upload.",
+    "description": "Verifies unsupported containers are identified instead of silently ignored or appearing to upload.",
     "steps": [
-      "Choose an unsupported video container such as MKV",
-      "Verify the notice names the selected file and detected MIME type",
+      "Choose an unsupported container such as MKV",
+      "Verify the notice identifies the selected file and detected MIME type",
       "Choose a supported MP4 file",
       "Choose the same MP4 again"
     ],
-    "expected": "Unsupported media displays an actionable conversion message; supported media is detected on both selections without refreshing the app."
+    "expected": "Unsupported media displays an actionable error; supported media is detected on both selections without refreshing."
   },
   {
-    "name": "Full-audio upload and analysis still work",
+    "name": "Full-audio upload and analysis remain available",
     "viewport": "desktop",
     "covers": [
       "audio MIME detection",
       "audio upload",
-      "synchronous audio analysis"
+      "synchronous audio analysis",
+      "speech and sound analysis prompt"
     ],
-    "description": "Ensures the upload-picker fix does not regress audio uploads.",
+    "description": "Ensures the branding and prompt changes do not regress the existing audio workflow.",
     "steps": [
       "Sign in",
       "Choose an MP3 or WAV file",
       "Wait for the file to become ACTIVE",
-      "Ask for a transcript-style summary"
+      "Ask VDO.ai to transcribe the speech and describe audible events"
     ],
-    "expected": "The original audio is attached and the app returns a full-media audio answer or a clear provider error."
+    "expected": "The original audio is attached and VDO.ai returns an evidence-aware answer or a clear provider error."
   },
   {
     "name": "Mobile upload selection and validation",
@@ -82,15 +101,16 @@
     "covers": [
       "mobile file input",
       "upload progress layout",
-      "responsive error message"
+      "responsive error message",
+      "VDO.ai mobile branding"
     ],
-    "description": "Checks that mobile device file pickers remain usable and upload feedback fits a narrow viewport.",
+    "description": "Checks the mobile device file picker and progress feedback at a narrow viewport.",
     "steps": [
-      "Open VidScope AI on a mobile viewport",
+      "Open VDO.ai on a mobile viewport",
       "Open the attach menu",
       "Choose a video from device storage",
       "Observe detected media and upload progress"
     ],
-    "expected": "The system file picker opens, the selected supported video is detected, and the progress/error state remains readable without horizontal overflow."
+    "expected": "The native picker opens, the supported video is detected and progress/error feedback remains readable without horizontal overflow."
   }
 ]

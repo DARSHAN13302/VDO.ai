@@ -1,46 +1,57 @@
-# VidScope AI
+# VDO.ai
 
-VidScope AI is a responsive web application for general AI chat and question-answering over user-supplied audio and video.
+VDO.ai is an AI-assisted video and audio intelligence workspace. The product direction is a searchable, timestamp-linked media evidence package: technical file structure, visual scenes, speech, audio events, on-screen text, provenance and AI explanations.
 
-## Product capabilities
+## Current deployed MVP
 
-- General-purpose AI chat without attaching media.
-- Full-media video and audio ingestion through Google Gemini Files API.
-- Video analysis uses background Interactions and a resumable status workflow.
-- Audio analysis uses synchronous Interactions requests; background audio availability can vary by model route and provider rollout.
-- Account-bound media records protect upload status, analysis follow-ups and deletion.
-- Public YouTube watch, Shorts, Live, embed and youtu.be links.
-- Limited browser-side fallback: five sampled still frames or a small audio preview. The fallback is not continuous video understanding.
-- Markdown conversation export and installable PWA behavior.
+- React 19 + TypeScript + Vite 8 frontend, AppDeploy serverless backend.
+- General AI chat and question-answering.
+- Authenticated full-media uploads through a backend-proxied Gemini resumable upload flow.
+- Video analysis through Gemini Interactions with resumable status polling.
+- Audio analysis through the existing provider route.
+- Account-bound media records for upload status, follow-up context and deletion.
+- Public YouTube watch, Shorts, Live, embed and youtu.be references where supported by the provider.
+- Limited browser fallback: up to five sampled video frames or a small audio preview. This is not continuous video understanding.
+- Conversation export and installable PWA behavior.
+- Evidence-aware prompts that distinguish visual observations, audible evidence, metadata and inference.
 
-## Architecture
+## Current release limits
+
+- Full-media upload cap: **1.5 GiB per file**. The limit has intentionally not been raised.
+- Google Cloud Gemini video documentation currently restricts a Cloud Storage media input to just under 2 GiB per file. A source above 5 GB therefore requires object storage, segmentation and multiple analysis jobs.
+- This release does not yet run FFprobe/MediaInfo/ExifTool on the original bytes, enumerate every stream and attachment, extract all subtitle formats, compute a verified SHA-256 evidence manifest, validate C2PA signatures, perform steganography analysis, carve arbitrary embedded payloads or inspect/decrypt DRM-protected tracks.
+- Gemini video sampling is not a forensic frame-by-frame decode. Normal video sampling is approximately one frame per second and audio processing is low bitrate mono; rapid motion and subtle sound can be missed.
+- Encrypted media cannot be made semantically readable without a valid authorized key or a lawful clear copy. VDO.ai will not bypass DRM or guess keys.
+- No independent security audit, penetration test, load test or certification has been completed.
+
+## Intended end-to-end design
+
+1. Safe intake, file-signature detection, account ownership and quarantine.
+2. SHA-256 integrity manifest and immutable original.
+3. FFmpeg/FFprobe, MediaInfo and ExifTool container/stream inspection.
+4. Scene boundaries, timestamped frame extraction and optional high-frame-rate review.
+5. Speech-to-text, language detection, pseudonymous diarization and sound-event detection.
+6. OCR for subtitles, captions, slides, signs and screen recordings.
+7. C2PA provenance checks, encryption indicators and carefully qualified anomaly analysis.
+8. Unified evidence graph and timeline linking all results to original offsets.
+9. Scoped AI-agent tools, human approvals, audit logs and JSON/CSV/SRT/VTT/PDF exports.
+
+See [docs/ANALYSIS_PIPELINE.md](docs/ANALYSIS_PIPELINE.md) and [docs/TECHNICAL_RESEARCH.md](docs/TECHNICAL_RESEARCH.md).
+
+## Architecture in this repository
 
 - Frontend: React 19, TypeScript and Vite 8.
 - Backend: AppDeploy serverless HTTP router and authenticated handlers.
-- AI provider: Gemini API; the API key is stored only as an encrypted AppDeploy backend secret named \`GEMINI_API_KEY\`.
-- App database: the existing \`media_usage\` table stores quota counters, account-owned media metadata, confirmed upload offsets and the temporary provider upload-session URL. The browser sends 3 MiB chunks to authenticated VidScope endpoints; the backend forwards bytes to Gemini. The browser never receives the Gemini API key or Gemini upload URL.
+- Current AI provider: Gemini. The API key is stored only in encrypted AppDeploy backend secret `GEMINI_API_KEY`.
+- Existing `media_usage` records persist quotas and account-bound media metadata. The browser sends ordered 3 MiB chunks to authenticated VDO.ai endpoints; the backend forwards them to Gemini. The browser never receives the API key or temporary Gemini upload URL.
 
 ## Local development
 
-The application source is stored in the AppDeploy source snapshot. When exported to a local workspace:
+1. Install Node.js 20.19+ or 22.12+ and a compatible package manager.
+2. Run `npm install`.
+3. Run `npm run dev`.
+4. Run `npm run build` before a release.
 
-1. Install Node.js 20.19+ or 22.12+ and a package manager compatible with the lockfile.
-2. Install dependencies with \`npm install\`.
-3. Run \`npm run dev\`.
-4. Run \`npm run build\` before creating a release.
+Never commit provider credentials, access tokens, user media, local environment files or build output.
 
-Do not commit provider keys, access tokens, uploaded media, local environment files or generated build output.
-
-## Operational limits
-
-- Full-media upload cap configured in the app: 1.5 GiB per file. Gemini Files API documents a 2 GB per-file limit and 20 GB per-project storage ceiling; provider/model quotas and account limits also apply.
-- Files larger than 5 GB are not supported as a single upload in this release. They require cloud-object-storage staging, media segmentation/transcoding and multi-part analysis; that pipeline is not configured in this deployment.
-- Fair-use limits: 3 full-media uploads per account/day, 12 full-media analyses per account/day, 10 shared uploads/day and 40 shared analyses/day.
-- Basic browser preview: up to 250 MiB for video and 2 MiB for audio.
-- Only YouTube video links are accepted by URL intake. Upload other audio/video media from the device. Private/login-gated sources and Instagram/TikTok share-page extraction are not supported.
-- Gemini Files API uploads are temporary and expose an expiry timestamp. Gemini Interactions storage is time-limited; this app does not provide permanent media storage.
-- Free hosting does not mean unlimited free AI inference. Provider pricing, quotas and AppDeploy usage/hosting limits apply.
-
-## Production-readiness status
-
-This is an engineering baseline, not a certification. See [SECURITY.md](SECURITY.md) and [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) for security controls, standards targets, validation gaps and release gates. Real provider MP4/MOV/WebM/MP3/WAV tests, account-isolation tests, provider quota tests, penetration testing, accessibility testing and operational load tests must pass before a production SLA or compliance claim is made.
+See [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md). Storage, media workers, egress and model inference can cost money; this project does not claim unlimited free processing.

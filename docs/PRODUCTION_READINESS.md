@@ -1,43 +1,54 @@
-# Production Readiness Plan
+# VDO.ai Production Readiness Plan
 
-## Standards used as engineering targets
+## Current state
 
-- OWASP ASVS 5.0.0: application security verification baseline; this app has not been independently assessed or certified.
-- OWASP API Security Top 10 (2023): focus on object-level authorization, authentication, unrestricted resource consumption, SSRF, misconfiguration and unsafe API consumption.
-- WCAG 2.2 AA: target for keyboard operation, visible focus, labels, contrast, error handling and responsive interaction.
-- NIST SP 800-218 SSDF: secure-development, review, testing, release and vulnerability-response practices.
+The deployed application provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. It does not yet contain a deterministic forensic parser or a worker fleet.
 
 ## Release gates
 
-### Functional
-- Test MP4, MOV, WebM, MPEG, MP3, WAV, AAC and FLAC on representative desktop and mobile browsers.
-- Verify authenticated server-proxied chunk upload, strict offset sequencing, provider PROCESSING/ACTIVE/FAILED states, retries and resumable failure recovery.
-- Before supporting videos above 5 GB, provision cloud object storage and a segmentation/transcoding worker; test the resulting multi-part analysis workflow against provider per-file and video-duration limits.
-- Verify timestamp claims against source media and clearly mark model inferences.
-- Test long video and audio requests, timeout behavior and the ability to resume polling after refresh.
-- Confirm supported YouTube URL handling and reject other social media or arbitrary URL hosts.
+### Intake and integrity
+- Sniff real file signatures and flag MIME/extension mismatch.
+- Compute SHA-256 while streaming and verify the stored object.
+- Preserve immutable originals; store all transformations as derived artifacts.
+- Quarantine suspicious files and enforce per-file/account/tenant/global quotas.
+- Implement user-controlled retention and verifiable deletion.
 
-### Security and privacy
-- Prove cross-account denial for file status, analysis, follow-ups and deletion.
-- Test unauthenticated calls to every protected endpoint.
-- Test invalid/expired asset references, random interaction IDs, replayed upload sessions and quota exhaustion.
-- Verify no API key, signed upload URL or user prompt is written to error logs.
-- Validate deletion and provider retention semantics with the provider.
-- Complete ASVS verification and an independent penetration test before publishing a security-compliance statement.
+### Container and stream parsing
+- Run pinned FFmpeg/FFprobe and MediaInfo builds in a sandbox.
+- Cover MP4/MOV/ISO BMFF, Matroska/WebM, AVI/RIFF, MPEG-PS/TS, 3GP, FLV, ASF/WMV, Ogg, WAV/RF64 and selected MXF variants.
+- Inventory all video/audio/subtitle/data/attachment streams.
+- Extract chapters, tags, time bases, codec profiles, extradata, frame rates, packet timestamps and parser warnings.
+- Include malformed/truncated, fragmented, variable-frame-rate, interlaced and multi-track test inputs.
 
-### Reliability and operations
-- Add production metrics for request latency, provider error rates, file-processing duration, queue/poll completion and quota consumption.
-- Establish budget alerts and hard spend limits at the provider account.
-- Add an incident runbook, backup/restore process for app metadata and a rollback procedure.
-- Load test upload-session creation, concurrent media polling and chat rate limits.
-- Define an availability SLO only after measured production traffic is available.
+### >5 GB processing
+- Configure dedicated object storage and direct resumable/multipart upload with short-lived scoped access.
+- Add durable queue and separate worker service; do not decode/transcode multigigabyte files in a short serverless handler.
+- Segment by timestamps or safe stream-copy boundaries; preserve source offsets and record each transformation.
+- Keep every AI-provider segment below the provider per-input cap. Gemini Cloud Storage video inputs are currently capped below 2 GiB per file.
+- Analyse segments independently, persist checkpoints and partial results, retry only failed work, then merge with stable global timestamps and overlap de-duplication.
+- Add cancellation, retention cleanup, quotas, billing alerts and load tests.
 
-### Accessibility and usability
-- Manual keyboard-only navigation and screen-reader flows.
-- WCAG 2.2 AA contrast, focus visibility, labels, error identification and target-size checks.
-- Mobile testing on Safari iOS, Chrome Android, Edge and Chrome desktop.
-- Test zoom/reflow, reduced motion and long AI answers.
+### Audio, visuals and text
+- Add ASR with timestamps, language detection and confidence.
+- Add diarization with generic speaker labels, not personal identity.
+- Add sound-event detection and time alignment.
+- Add scene detection, timestamped frames and optional optical-flow/high-frame-rate analysis.
+- Add OCR with bounding boxes and timestamped crops.
+- Preserve subtitle tracks and compare them with generated transcripts.
 
-## Current release assessment
+### Provenance and forensic indicators
+- Parse and validate C2PA manifest, signatures, trust, content binding and ingredients.
+- Inspect supported encryption/protection markers; do not bypass DRM or recover keys.
+- Detect unexpected attachments, appended bytes, duplicate tracks and parser anomalies in a controlled sandbox.
+- Treat steganography and deepfake detection as probabilistic indicators with calibrated confidence and human review.
 
-The deployed application is a functional MVP with production-oriented controls. It is not enterprise-certified or SLA-backed. Real provider end-to-end validation, independent security verification, legal documentation, load/chaos testing, observability, data-retention automation and native store packaging remain release gates.
+### Agent, reports and operations
+- Add evidence graph, searchable transcript, timeline and linked evidence cards.
+- Restrict agent tools to a registry; require approval for destructive actions and external sharing.
+- Export JSON, CSV, SRT, VTT and human-readable PDF.
+- Add data export/deletion, consent, retention, audit trail and incident runbooks.
+- Complete unit/integration/fuzz tests, cross-account negative tests, security/load/chaos tests, accessibility review, SBOM and independent penetration testing.
+
+## Cost and reliability
+
+Large storage, CPU/GPU worker time, egress and AI inference are not inherently free. Introduce per-tenant budgets, maximum runtimes, user-visible estimates and hard spend controls before public launch. No SLO or certification should be claimed before evidence supports it.

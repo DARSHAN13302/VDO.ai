@@ -33,10 +33,10 @@ type MediaAsset = {
 type AuthUser = { userId: string; name?: string; email?: string; picture?: string };
 
 const suggestions = [
-    { icon: Film, title: 'Summarise this video', detail: 'Key ideas, scenes and timeline.' },
-    { icon: AudioLines, title: 'What is being said?', detail: 'Understand dialogue and audio.' },
-    { icon: Search, title: 'Find something specific', detail: 'Locate a moment or visual detail.' },
-    { icon: Activity, title: 'Review media quality', detail: 'Inspect media properties and clarity.' }
+    { icon: Film, title: 'Create a complete media evidence report', detail: 'Visual scenes, speech, text and timestamps.' },
+    { icon: AudioLines, title: 'Transcribe speech and audible events', detail: 'Dialogue, languages and sound observations.' },
+    { icon: Search, title: 'Extract visible text', detail: 'Slides, captions, labels and on-screen wording.' },
+    { icon: Activity, title: 'Find a specific moment', detail: 'Locate an event or compare time ranges.' }
 ];
 
 function makeId() {
@@ -288,7 +288,7 @@ export default function App() {
             throw new Error('The backend did not create a private media ownership record.');
         }
 
-        setNotice('Uploading ' + file.name + ' securely through VidScope… keep this tab open.');
+        setNotice('Uploading ' + file.name + ' securely through VDO.ai… keep this tab open.');
         const response = await uploadGeminiFile(assetId, file, setUploadProgress);
         const providerFile = response.file && typeof response.file === 'object'
             ? response.file as Record<string, unknown>
@@ -359,7 +359,7 @@ export default function App() {
         }
         if (file.size > maxBytes) {
             setNotice(geminiConfigured && user
-                ? 'This file is larger than VidScope AI’s 1.5 GiB upload limit.'
+                ? 'This file is larger than VDO.ai’s 1.5 GiB upload limit.'
                 : 'Basic preview is limited to 250 MiB. Sign in for original-file upload up to 1.5 GiB.');
             return;
         }
@@ -391,7 +391,7 @@ export default function App() {
                     : 'Video detected. Five sampled still frames are ready. Sign in and configure the full-media provider to analyse the original recording.');
             }
         } catch (err) {
-            setNotice(getUserFacingError(err, 'VidScope detected the video but could not prepare it. Try MP4 (H.264) or WebM.'));
+            setNotice(getUserFacingError(err, 'VDO.ai detected the video but could not prepare it. Try MP4 (H.264) or WebM.'));
         } finally {
             setUploading(false);
             setUploadProgress(0);
@@ -412,7 +412,7 @@ export default function App() {
         }
         if (file.size > maxBytes) {
             setNotice(geminiConfigured && user
-                ? 'This audio file is larger than VidScope AI’s 1.5 GiB upload limit.'
+                ? 'This audio file is larger than VDO.ai’s 1.5 GiB upload limit.'
                 : 'Basic audio preview is limited to 2 MiB. Sign in for full-media audio upload.');
             return;
         }
@@ -436,7 +436,7 @@ export default function App() {
                 setNotice('Audio detected and ready for limited preview. Sign in and use full-media upload for longer recordings.');
             }
         } catch (err) {
-            setNotice(getUserFacingError(err, 'VidScope detected the audio but could not prepare it.'));
+            setNotice(getUserFacingError(err, 'VDO.ai detected the audio but could not prepare it.'));
         } finally {
             setUploading(false);
             setUploadProgress(0);
@@ -647,17 +647,17 @@ export default function App() {
 
     function exportConversation() {
         const content = [
-            '# VidScope AI conversation',
+            '# VDO.ai conversation',
             media ? '**Media:** ' + media.name : '',
             '**Exported:** ' + new Date().toLocaleString(),
             '',
-            ...messages.map(item => '## ' + (item.role === 'user' ? 'You' : 'VidScope AI') + ' · ' + item.time + '\n\n' + item.content)
+            ...messages.map(item => '## ' + (item.role === 'user' ? 'You' : 'VDO.ai') + ' · ' + item.time + '\n\n' + item.content)
         ].filter(Boolean).join('\n\n');
         const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'vidscope-conversation.md';
+        link.download = 'VDO.ai-conversation.md';
         link.click();
         URL.revokeObjectURL(url);
     }
@@ -677,7 +677,7 @@ export default function App() {
             <aside className={'sidebar ' + (sidebarOpen ? 'sidebar-open' : '')}>
                 <div className="brand-row">
                     <div className="brand-mark"><Film size={19} strokeWidth={2.4} /></div>
-                    <div><div className="brand-name">vidscope<span>AI</span></div><div className="brand-caption">VIDEO INTELLIGENCE</div></div>
+                    <div><div className="brand-name">VDO.ai<span>AI</span></div><div className="brand-caption">VIDEO INTELLIGENCE PLATFORM</div></div>
                     <button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={18} /></button>
                 </div>
                 <button className="new-chat-button" onClick={resetChat}><Plus size={17} /> New conversation</button>
@@ -710,7 +710,7 @@ export default function App() {
                         ) : (
                             <button className="account-button" onClick={() => void signIn()} disabled={!authReady}><LockKeyhole size={14} /> Sign in</button>
                         )}
-                        <button className="help-button" onClick={() => setNotice('Full-media mode uploads your original file to Gemini Files and analyses it with the model. Basic mode samples five still frames. Public YouTube watch, Shorts, Live and youtu.be links are supported. Direct third-party media URLs and private Instagram/TikTok share pages are not imported.')}><CircleHelp size={16} /> Help</button>
+                        <button className="help-button" onClick={() => setNotice('Full-media mode sends your original media to the configured AI provider. Basic mode samples up to five still frames or a small audio preview. This release does not yet run forensic container parsers, cryptographic hash verification, embedded-payload extraction, steganography scans, C2PA validation or DRM decryption. Public YouTube links supported by the provider may be analysed; private/login-gated sources are not imported.')}><CircleHelp size={16} /> Help</button>
                         <div className="avatar">V</div>
                     </div>
                 </header>
@@ -720,7 +720,7 @@ export default function App() {
                         <div className="welcome-wrap">
                             <div className="eyebrow"><span className="eyebrow-spark"><Sparkles size={13} /></span> MULTIMODAL AI WORKSPACE</div>
                             <h1>Understand every <span>frame.</span><br />Ask anything.</h1>
-                            <p className="welcome-subtitle">Keep normal AI chat and add full-media understanding for videos, audio, scenes, speech and on-screen content.</p>
+                            <p className="welcome-subtitle">Analyse video and audio together, explore scenes and speech, and ask timestamped questions about the media you provide.</p>
 
                             <div className="provider-strip">
                                 <div className={'provider-state ' + (geminiConfigured ? 'ready' : '')}><span className="status-dot" /> {geminiConfigured ? 'Full-media provider configured' : 'Basic AI provider active'}</div>
@@ -730,7 +730,7 @@ export default function App() {
                             <div className="upload-card">
                                 <div className="upload-card-top">
                                     <div className="upload-symbol"><UploadCloud size={23} /></div>
-                                    <div className="upload-copy"><strong>Add video or audio to your conversation</strong><span>Upload the original media for full AI analysis where configured.</span></div>
+                                    <div className="upload-copy"><strong>Add video or audio to your conversation</strong><span>Upload the original media for model-based video and audio understanding.</span></div>
                                     <span className="local-badge"><ShieldCheck size={13} /> Secure upload</span>
                                 </div>
                                 <div className="drop-actions">
@@ -738,7 +738,7 @@ export default function App() {
                                     <button className="upload-choice secondary" onClick={() => audioInput.current?.click()} disabled={uploading}><FileAudio size={17} /> Choose audio</button>
 
                                 </div>
-                                <div className="upload-footnote">Full-media mode: up to 1.5 GiB · MP4, MOV, WebM, MPEG, AVI, WMV, 3GP, FLV and supported audio formats · Basic preview: 250 MiB video / 2 MiB audio</div>
+                                <div className="upload-footnote">Full-media mode: up to 1.5 GiB · MP4, MOV, WebM, MPEG, AVI, WMV, 3GP, FLV and supported audio formats · Basic preview: 250 MiB video / 2 MiB audio. Raw container forensics, cryptographic verification, hidden-payload scanning and DRM decryption are not yet included.</div>
                             </div>
 
                             <div className="source-card">
@@ -777,7 +777,7 @@ export default function App() {
                     ) : (
                         <div className="conversation-wrap">
                             <div className="conversation-header">
-                                <div><div className="eyebrow compact"><Sparkles size={12} /> VIDSCOPE CONVERSATION</div><h2>{media?.name || 'New conversation'}</h2></div>
+                                <div><div className="eyebrow compact"><Sparkles size={12} /> VDO.ai CONVERSATION</div><h2>{media?.name || 'New conversation'}</h2></div>
                                 <div className="conversation-actions">
                                     <button className="text-action" onClick={exportConversation}><Download size={15} /> Export</button>
                                     <button className="text-action" onClick={resetChat}><Plus size={15} /> New chat</button>
@@ -793,12 +793,12 @@ export default function App() {
                                     <div className={'message-row ' + message.role} key={message.id}>
                                         <div className={'message-avatar ' + message.role}>{message.role === 'assistant' ? <Sparkles size={16} /> : 'Y'}</div>
                                         <div className="message-body">
-                                            <div className="message-meta"><strong>{message.role === 'assistant' ? 'VidScope AI' : 'You'}</strong><span>{message.time}</span>{message.mediaNote && <span className="message-tag">{message.mediaNote}</span>}</div>
+                                            <div className="message-meta"><strong>{message.role === 'assistant' ? 'VDO.ai' : 'You'}</strong><span>{message.time}</span>{message.mediaNote && <span className="message-tag">{message.mediaNote}</span>}</div>
                                             <div className="message-content">{message.content}</div>
                                         </div>
                                     </div>
                                 ))}
-                                {loading && <div className="message-row assistant"><div className="message-avatar assistant"><Sparkles size={16} /></div><div className="message-body"><div className="message-meta"><strong>VidScope AI</strong><span>Working</span></div><div className="typing-indicator"><i /><i /><i /><span>Analysing media and preparing a grounded answer…</span></div></div></div>}
+                                {loading && <div className="message-row assistant"><div className="message-avatar assistant"><Sparkles size={16} /></div><div className="message-body"><div className="message-meta"><strong>VDO.ai</strong><span>Working</span></div><div className="typing-indicator"><i /><i /><i /><span>Analysing media and preparing a grounded answer…</span></div></div></div>}
                                 <div ref={bottomRef} />
                             </div>
                             {pendingInteractionId && <div className="pending-card"><div><Clock3 size={16} /><span><strong>Full-media analysis is still running</strong><small>{pendingSource || 'Media'} · {pendingPrompt}</small></span></div><button className="source-submit" onClick={() => void resumePending()} disabled={loading}><Activity size={15} /> Check analysis</button></div>}
@@ -833,7 +833,7 @@ export default function App() {
                     {uploading && (
                         <div className="upload-progress" role="status" aria-live="polite">
                             <div className="upload-progress-label">
-                                <span>{uploadProgress >= 100 ? 'Upload complete · Gemini is preparing your media…' : uploadProgress > 0 ? 'Sending original media through VidScope’s secure upload service…' : 'Preparing selected media…'}</span>
+                                <span>{uploadProgress >= 100 ? 'Upload complete · Gemini is preparing your media…' : uploadProgress > 0 ? 'Sending original media through VDO.ai’s secure upload service…' : 'Preparing selected media…'}</span>
                                 <strong>{uploadProgress > 0 ? uploadProgress + '%' : ''}</strong>
                             </div>
                             <progress max={100} value={uploadProgress} />
@@ -850,7 +850,7 @@ export default function App() {
                             <span className="composer-mode"><Sparkles size={13} /> {media?.engine === 'gemini' ? 'Full-media AI' : media ? 'Media preview chat' : 'General AI chat'}</span>
                             <span className="composer-hint">Enter to send · Shift + Enter for new line</span>
                         </div>
-                        <textarea ref={composer} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={onComposerKeyDown} placeholder={media ? 'Ask anything about your media…' : 'Message VidScope AI…'} rows={2} maxLength={6000} disabled={loading || uploading} />
+                        <textarea ref={composer} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={onComposerKeyDown} placeholder={media ? 'Ask anything about your media…' : 'Message VDO.ai…'} rows={2} maxLength={6000} disabled={loading || uploading} />
                         <div className="composer-bottom">
                             <div className="composer-disclaimer"><ShieldCheck size={13} /> AI can make mistakes. Verify important details.</div>
                             <button className="send-button" onClick={() => void sendMessage()} disabled={!draft.trim() || loading || uploading} aria-label="Send message">
@@ -858,7 +858,7 @@ export default function App() {
                             </button>
                         </div>
                     </div>
-                    <div className="composer-legal">VidScope AI · Full-media analysis requires sign-in and is subject to fair-use limits.</div>
+                    <div className="composer-legal">VDO.ai · Full-media analysis requires sign-in and is subject to fair-use limits.</div>
                 </footer>
             </main>
         </div>

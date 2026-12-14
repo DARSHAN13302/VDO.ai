@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vidscope-shell-v2';
+const CACHE_NAME = 'vdo-ai-shell-v3';
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(['./', './manifest.json'])).then(() => self.skipWaiting()));
 });
