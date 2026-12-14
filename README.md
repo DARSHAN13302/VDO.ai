@@ -68,3 +68,7 @@ See [the worker README](workers/media_forensics/README.md) for Docker instructio
 Never commit provider credentials, access tokens, user media, local environment files or build output.
 
 See [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md). Storage, media workers, egress and model inference can cost money; this project does not claim unlimited free processing.
+
+## Multi-perspective agent design
+
+See [the architecture](docs/PERSPECTIVE_AGENT_ARCHITECTURE.md) and [perspective registry](workers/perspective_engine/registry.json). The starter planner checks which perspectives are relevant and which evidence prerequisites are missing; it does not yet execute specialist analyzers.

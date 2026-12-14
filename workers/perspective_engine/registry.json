@@ -58,6 +58,17 @@
       "cannot_claim": [
         "speaker identity without authorized evidence",
         "facts not visible or audible in the supplied media"
+      ],
+      "intent_keywords": [
+        "viewer",
+        "audience",
+        "accessibility",
+        "describe",
+        "summarize",
+        "summary",
+        "what happens",
+        "what can be seen",
+        "captions"
       ]
     },
     {
@@ -82,6 +93,16 @@
       ],
       "cannot_claim": [
         "exact editing history without project files or supporting provenance"
+      ],
+      "intent_keywords": [
+        "creator",
+        "editor",
+        "editing",
+        "cinematography",
+        "shot",
+        "transition",
+        "cut",
+        "production"
       ]
     },
     {
@@ -105,6 +126,18 @@
       ],
       "cannot_claim": [
         "camera sensor facts absent from file"
+      ],
+      "intent_keywords": [
+        "codec",
+        "container",
+        "bitrate",
+        "frame rate",
+        "fps",
+        "resolution",
+        "encoding",
+        "decoding",
+        "ffmpeg",
+        "stream"
       ]
     },
     {
@@ -129,6 +162,18 @@
       ],
       "cannot_claim": [
         "raw sensor measurements if only a lossy encoded export is supplied"
+      ],
+      "intent_keywords": [
+        "camera sensor",
+        "sensor",
+        "isp",
+        "exposure",
+        "iso",
+        "shutter",
+        "lens",
+        "optics",
+        "raw video",
+        "calibration"
       ]
     },
     {
@@ -154,6 +199,18 @@
       ],
       "cannot_claim": [
         "runtime hardware state from the media file alone"
+      ],
+      "intent_keywords": [
+        "embedded",
+        "firmware",
+        "dma",
+        "buffer",
+        "soc",
+        "mcu",
+        "fpga",
+        "dsp",
+        "dropped frames",
+        "edge device"
       ]
     },
     {
@@ -177,6 +234,15 @@
       ],
       "cannot_claim": [
         "which decoder actually ran without runtime evidence"
+      ],
+      "intent_keywords": [
+        "operating system",
+        "os",
+        "driver",
+        "gstreamer",
+        "decoder",
+        "media framework",
+        "pixel format"
       ]
     },
     {
@@ -201,6 +267,16 @@
       ],
       "cannot_claim": [
         "GPU/NPU utilization from video pixels or metadata alone"
+      ],
+      "intent_keywords": [
+        "cpu",
+        "gpu",
+        "npu",
+        "dsp",
+        "fpga",
+        "hardware acceleration",
+        "cuda",
+        "gpu utilization"
       ]
     },
     {
@@ -225,6 +301,14 @@
       ],
       "cannot_claim": [
         "supercomputer execution unless cluster job and runtime evidence is supplied"
+      ],
+      "intent_keywords": [
+        "supercomputer",
+        "hpc",
+        "cluster",
+        "distributed",
+        "parallel processing",
+        "compute nodes"
       ]
     },
     {
@@ -249,6 +333,16 @@
       ],
       "cannot_claim": [
         "robot position or state without the corresponding sensor/log source"
+      ],
+      "intent_keywords": [
+        "robot",
+        "robotics",
+        "ros",
+        "ros2",
+        "rosbag",
+        "lidar",
+        "imu",
+        "odometry"
       ]
     },
     {
@@ -274,6 +368,13 @@
       ],
       "cannot_claim": [
         "flight variables absent from telemetry or validated measurements"
+      ],
+      "intent_keywords": [
+        "drone",
+        "uav",
+        "mavlink",
+        "flight controller",
+        "drone telemetry"
       ]
     },
     {
@@ -298,6 +399,16 @@
       ],
       "cannot_claim": [
         "brake, speed or steering state without vehicle records"
+      ],
+      "intent_keywords": [
+        "automotive",
+        "vehicle",
+        "adas",
+        "can bus",
+        "ecu",
+        "dashcam",
+        "braking",
+        "steering"
       ]
     },
     {
@@ -323,6 +434,16 @@
       ],
       "cannot_claim": [
         "altitude, velocity, acceleration, stage state or attitude from video alone"
+      ],
+      "intent_keywords": [
+        "rocket",
+        "launch vehicle",
+        "spacecraft",
+        "aerospace",
+        "satellite",
+        "flight telemetry",
+        "altitude",
+        "orbital"
       ]
     },
     {
@@ -347,6 +468,15 @@
       ],
       "cannot_claim": [
         "physical temperature or machine state without calibrated source data"
+      ],
+      "intent_keywords": [
+        "industrial",
+        "plc",
+        "scada",
+        "factory",
+        "machine monitoring",
+        "thermal inspection",
+        "manufacturing"
       ]
     },
     {
@@ -370,6 +500,15 @@
       ],
       "cannot_claim": [
         "diagnosis or patient identity based on unsupported media inference"
+      ],
+      "intent_keywords": [
+        "medical",
+        "surgical",
+        "surgery",
+        "dicom",
+        "endoscopy",
+        "ultrasound",
+        "patient"
       ]
     },
     {
@@ -394,6 +533,16 @@
       ],
       "cannot_claim": [
         "manifest or cue data not supplied with the media"
+      ],
+      "intent_keywords": [
+        "broadcast",
+        "television",
+        "ott",
+        "hls",
+        "mpeg-dash",
+        "scte",
+        "live stream",
+        "streaming manifest"
       ]
     },
     {
@@ -419,6 +568,16 @@
       ],
       "cannot_claim": [
         "authenticity solely from a hash or absence of detected anomalies"
+      ],
+      "intent_keywords": [
+        "forensic",
+        "forensics",
+        "authenticity",
+        "tampering",
+        "integrity",
+        "provenance",
+        "hash",
+        "manipulation"
       ]
     },
     {
@@ -442,6 +601,15 @@
       ],
       "cannot_claim": [
         "lawful basis or consent merely from the media contents"
+      ],
+      "intent_keywords": [
+        "privacy",
+        "consent",
+        "redaction",
+        "blur faces",
+        "license plate",
+        "retention",
+        "compliance"
       ]
     },
     {
@@ -467,6 +635,16 @@
       ],
       "cannot_claim": [
         "physical measurements without calibration, scale and validated method"
+      ],
+      "intent_keywords": [
+        "scientific",
+        "research",
+        "experiment",
+        "measurement",
+        "calibration",
+        "astronomy",
+        "microscopy",
+        "physics"
       ]
     }
   ]
