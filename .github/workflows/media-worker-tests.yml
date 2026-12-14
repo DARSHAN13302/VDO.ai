@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "workers/media_forensics/**"
+      - "workers/media_forensics_service/**"
       - "workers/perspective_engine/**"
       - ".github/workflows/media-worker-tests.yml"
   pull_request:
@@ -25,7 +26,13 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run media-forensics tests
+      - name: Run media-forensics CLI tests
         run: python -m unittest discover -s workers/media_forensics -v
+      - name: Install async worker dependencies
+        run: python -m pip install -r workers/media_forensics_service/requirements.txt
+      - name: Run asynchronous worker service tests
+        env:
+          PYTHONPATH: workers/media_forensics:workers/media_forensics_service
+        run: python -m unittest discover -s workers/media_forensics_service -v
       - name: Run perspective-planner tests
         run: python -m unittest discover -s workers/perspective_engine -v

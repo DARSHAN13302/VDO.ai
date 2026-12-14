@@ -128,6 +128,46 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(saved["error_code"], "source_manifest_hash_mismatch")
         self.assertEqual(callbacks[0]["status"], "failed")
 
+    def test_callback_failure_can_be_retried_without_reprocessing_source(self):
+        callback_attempts = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/source-chunk"):
+                return httpx.Response(200, json={
+                    "chunkIndex": 0,
+                    "sizeBytes": len(CHUNK),
+                    "sha256": hashlib.sha256(CHUNK).hexdigest(),
+                    "downloadUrl": "https://objects.example.com/chunk-0",
+                })
+            if request.url.host == "objects.example.com":
+                return httpx.Response(200, content=CHUNK)
+            if request.url.path.endswith("/result"):
+                callback_attempts.append(json.loads(request.content.decode("utf-8")))
+                if len(callback_attempts) == 1:
+                    return httpx.Response(503, json={"error": "temporary"})
+                return httpx.Response(200, json={"stored": True})
+            return httpx.Response(404)
+
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        job = store.claim_next()
+        runner = ForensicsRunner(
+            self.settings,
+            store,
+            inspector=fake_report,
+            transport=httpx.MockTransport(handler),
+        )
+        runner.process(job)
+        self.assertEqual(store.get(JOB_ID)["status"], "callback_failed")
+        report_path = self.data_dir / "reports" / (JOB_ID + ".json")
+        self.assertTrue(report_path.is_file())
+
+        result = runner.retry_callback(JOB_ID)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(store.get(JOB_ID)["status"], "completed")
+        self.assertEqual(len(callback_attempts), 2)
+        self.assertFalse(report_path.exists())
+
     def test_cancel_queued_job(self):
         store = JobStore(self.data_dir)
         store.enqueue(self.payload())
