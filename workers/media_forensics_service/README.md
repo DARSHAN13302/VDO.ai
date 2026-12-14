@@ -22,9 +22,10 @@ All /v1 routes require Authorization: Bearer VDOAI_WORKER_SHARED_SECRET.
 - GET /readyz — readiness; fails closed when the shared secret is not configured.
 - POST /v1/jobs — enqueue an idempotent job; returns HTTP 202.
 - GET /v1/jobs/{job_id} — read status and progress.
+- POST /v1/jobs/{job_id}/retry-callback — retry delivery of a saved success report or sanitized failure result without rerunning FFprobe.
 - DELETE /v1/jobs/{job_id} — cancel queued work or request cancellation of running work.
 
-The backend-to-worker job request includes a list of expected chunk SHA-256 values, file length, MIME type, original file name, and two HTTPS callback URLs. The worker authenticates its callbacks using the same shared secret. Callback and source-gateway hostnames are allowlisted.
+The backend-to-worker job request includes a list of expected chunk SHA-256 values, file length, MIME type, original file name, and two HTTPS callback URLs. The worker authenticates its callbacks using the same shared secret. Callback and source-gateway hostnames are allowlisted. If report delivery fails after inspection, the worker retains the completed report on its persistent volume and the retry-callback endpoint redelivers it. Failed inspections retain their sanitized failure code for callback retry. Keep the worker's /data volume persistent; an ephemeral filesystem breaks this recovery path.
 
 ## Run locally with Docker
 
@@ -32,16 +33,16 @@ From the repository root, create a random secret with at least 32 characters and
 
 PowerShell:
 
-\u0060\u0060\u0060powershell
+```powershell
 $env:VDOAI_WORKER_SHARED_SECRET = "<set-a-random-secret-of-at-least-32-characters>"
 docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics .
 docker volume create vdoai-forensics-data
 docker run --rm -p 8080:8080 -e VDOAI_WORKER_SHARED_SECRET=$env:VDOAI_WORKER_SHARED_SECRET -e VDOAI_APPDEPLOY_API_HOSTS=api-v2.appdeploy.ai -v vdoai-forensics-data:/data --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 2g --cpus 2 vdoai-forensics
-\u0060\u0060\u0060
+```
 
 Linux/macOS:
 
-\u0060\u0060\u0060bash
+```bash
 export VDOAI_WORKER_SHARED_SECRET='set-a-random-secret-of-at-least-32-characters'
 docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics .
 docker volume create vdoai-forensics-data
@@ -53,7 +54,7 @@ docker run --rm -p 8080:8080 \
   --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 \
   --memory 2g --cpus 2 \
   vdoai-forensics
-\u0060\u0060\u0060
+```
 
 Check readiness with GET http://localhost:8080/readyz. The worker needs outbound HTTPS access to the configured AppDeploy API host and approved object-storage hosts. Do not expose the service publicly without TLS, firewall restrictions and a high-entropy shared secret.
 

@@ -37,3 +37,5 @@ jobs:
         run: python -m unittest discover -s workers/media_forensics_service -v
       - name: Run perspective-planner tests
         run: python -m unittest discover -s workers/perspective_engine -v
+      - name: Build asynchronous FFprobe worker container
+        run: docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics-ci .

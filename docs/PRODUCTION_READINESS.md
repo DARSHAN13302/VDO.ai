@@ -12,6 +12,7 @@ The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authentic
 - Preserve immutable originals; store all transformations as derived artifacts.
 - Quarantine suspicious files and enforce per-file/account/tenant/global quotas.
 - Implement user-controlled retention and verifiable deletion.
+- Add an automated expiry/cleanup job for staged originals that are never scanned or whose cleanup remains pending; user-requested deletion is currently the guaranteed cleanup path.
 
 ### Container and stream parsing
 - Run pinned FFmpeg/FFprobe and MediaInfo builds in a sandbox.
