@@ -39,3 +39,6 @@ jobs:
         run: python -m unittest discover -s workers/perspective_engine -v
       - name: Build asynchronous FFprobe worker container
         run: docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics-ci .
+      - name: Smoke-test FFmpeg and real FFprobe inventory inside the container
+        run: |
+          docker run --rm --entrypoint python vdoai-forensics-ci -c "import subprocess,sys; subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc=size=64x64:rate=2','-t','1','-c:v','mpeg4','/tmp/vdoai-smoke.mp4'],check=True); sys.path.insert(0,'/app'); from analyze import inspect_media; from pathlib import Path; report=inspect_media(Path('/tmp/vdoai-smoke.mp4')); assert report['input']['size_bytes']>0; assert report['integrity_check']['stable_during_inspection'] is True; assert any(stream.get('codec_type')=='video' for stream in report['streams'])"
