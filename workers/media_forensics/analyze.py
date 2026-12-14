@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Deterministic first-pass media inventory for VDO.ai.
+
+This tool does not decode encrypted content, bypass DRM, perform steganography
+detection, or declare that a recording is authentic. It records what FFprobe
+can actually observe and preserves uncertainty.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ENCRYPTION_MARKERS = (
+    "encv",
+    "enca",
+    "sinf",
+    "schm",
+    "tenc",
+    "senc",
+    "pssh",
+    "drm",
+    "encryption",
+)
+
+
+class MediaInspectionError(RuntimeError):
+    """Raised when the input cannot be safely inventoried."""
+
+
+def sha256_file(path: Path, block_size: int = 8 * 1024 * 1024) -> str:
+    """Hash a file without loading the whole file into memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            block = handle.read(block_size)
+            if not block:
+                break
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def get_ffprobe_version(ffprobe_bin: str, timeout_seconds: int) -> str:
+    try:
+        result = subprocess.run(
+            [ffprobe_bin, "-version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MediaInspectionError(f"Could not execute FFprobe: {exc}") from exc
+
+    if result.returncode != 0:
+        detail = result.stderr.strip()[:500]
+        raise MediaInspectionError(f"FFprobe version check failed: {detail}")
+    return result.stdout.splitlines()[0].strip() if result.stdout else "unknown"
+
+
+def run_ffprobe(
+    path: Path,
+    ffprobe_bin: str = "ffprobe",
+    timeout_seconds: int = 120,
+) -> dict[str, Any]:
+    """Collect format, stream, chapter and program metadata as JSON."""
+    version = get_ffprobe_version(ffprobe_bin, timeout_seconds)
+    command = [
+        ffprobe_bin,
+        "-hide_banner",
+        "-v",
+        "error",
+        "-show_format",
+        "-show_streams",
+        "-show_chapters",
+        "-show_programs",
+        "-of",
+        "json",
+        str(path),
+    ]
+
+    try:
+        result = subprocess.run(
+            command,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MediaInspectionError(
+            f"FFprobe exceeded the {timeout_seconds}-second timeout."
+        ) from exc
+    except OSError as exc:
+        raise MediaInspectionError(f"Could not execute FFprobe: {exc}") from exc
+
+    if result.returncode != 0:
+        detail = result.stderr.strip()[:1500] or "No diagnostic text returned."
+        raise MediaInspectionError(f"FFprobe could not inspect the file: {detail}")
+
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise MediaInspectionError("FFprobe returned invalid JSON.") from exc
+
+    if not isinstance(data, dict):
+        raise MediaInspectionError("FFprobe returned an unexpected document.")
+
+    return {
+        "version": version,
+        "data": data,
+        "stderr": result.stderr.strip(),
+    }
+
+
+def _string_values(value: Any):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            yield str(key)
+            yield from _string_values(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _string_values(child)
+    elif value is not None:
+        yield str(value)
+
+
+def _protection_indicators(probe_data: dict[str, Any]) -> dict[str, Any]:
+    searchable_text = " ".join(_string_values(probe_data)).lower()
+    found = sorted(marker for marker in ENCRYPTION_MARKERS if marker in searchable_text)
+
+    return {
+        "status": "possible_indicators_found" if found else "not_observed_by_ffprobe",
+        "indicators": found,
+        "interpretation": (
+            "Possible protection/encryption markers appeared in FFprobe-visible "
+            "metadata. This is an indicator only and requires format-specific review."
+            if found
+            else
+            "No configured marker was visible in FFprobe output. This does not prove "
+            "that the file or any track is unencrypted; FFprobe may not expose all boxes."
+        ),
+    }
+
+
+def _stream_counts(streams: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {
+        "video": 0,
+        "audio": 0,
+        "subtitle": 0,
+        "attachment": 0,
+        "data": 0,
+        "other": 0,
+    }
+    for stream in streams:
+        kind = str(stream.get("codec_type") or "other").lower()
+        counts[kind if kind in counts else "other"] += 1
+    return counts
+
+
+def build_report(
+    path: Path,
+    probe_result: dict[str, Any],
+    generated_at: str | None = None,
+) -> dict[str, Any]:
+    probe_data = probe_result.get("data")
+    if not isinstance(probe_data, dict):
+        raise MediaInspectionError("The probe result has no media metadata.")
+
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        raise MediaInspectionError(f"Could not stat input file: {exc}") from exc
+
+    if not path.is_file():
+        raise MediaInspectionError("Input must be a regular file.")
+
+    streams = probe_data.get("streams") or []
+    if not isinstance(streams, list):
+        streams = []
+    streams = [item for item in streams if isinstance(item, dict)]
+
+    subtitles = [
+        stream for stream in streams
+        if stream.get("codec_type") == "subtitle"
+    ]
+    attachments = [
+        stream for stream in streams
+        if stream.get("codec_type") == "attachment"
+    ]
+
+    return {
+        "schema_version": "1.0",
+        "product": "VDO.ai",
+        "generated_at": generated_at or datetime.now(timezone.utc).isoformat(),
+        "input": {
+            "filename": path.name,
+            "size_bytes": stat.st_size,
+            "sha256": sha256_file(path),
+            "hash_algorithm": "SHA-256",
+            "original_bytes_modified": False,
+        },
+        "tool": {
+            "name": "FFprobe",
+            "version": probe_result.get("version", "unknown"),
+            "stderr": probe_result.get("stderr", ""),
+        },
+        "summary": {
+            "container_format_names": (probe_data.get("format") or {}).get("format_name"),
+            "duration_seconds": (probe_data.get("format") or {}).get("duration"),
+            "size_reported_by_probe": (probe_data.get("format") or {}).get("size"),
+            "bit_rate": (probe_data.get("format") or {}).get("bit_rate"),
+            "stream_counts": _stream_counts(streams),
+            "chapter_count": len(probe_data.get("chapters") or []),
+            "program_count": len(probe_data.get("programs") or []),
+        },
+        "streams": streams,
+        "chapters": probe_data.get("chapters") or [],
+        "programs": probe_data.get("programs") or [],
+        "subtitles": subtitles,
+        "attachments": attachments,
+        "protection_indicators": _protection_indicators(probe_data),
+        "limitations": [
+            "This report reflects FFprobe-visible metadata only.",
+            "It does not decode protected media or bypass DRM.",
+            "No steganography, malware, deepfake or authenticity verdict is produced.",
+            "A missing encryption marker does not prove that all tracks are clear.",
+            "Stream and attachment inventory does not mean embedded files were extracted.",
+        ],
+    }
+
+
+def inspect_media(
+    path: Path,
+    ffprobe_bin: str = "ffprobe",
+    timeout_seconds: int = 120,
+) -> dict[str, Any]:
+    if not path.exists():
+        raise MediaInspectionError("Input file does not exist.")
+    if not path.is_file():
+        raise MediaInspectionError("Input must be a regular file.")
+    if path.stat().st_size <= 0:
+        raise MediaInspectionError("Input file is empty.")
+
+    probe_result = run_ffprobe(
+        path=path,
+        ffprobe_bin=ffprobe_bin,
+        timeout_seconds=timeout_seconds,
+    )
+    return build_report(path, probe_result)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Create a SHA-256 and FFprobe media inventory report for VDO.ai."
+    )
+    parser.add_argument("input", type=Path, help="Path to a local media file.")
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="Write JSON report to this path instead of standard output.",
+    )
+    parser.add_argument(
+        "--ffprobe",
+        default=os.environ.get("FFPROBE_BIN", "ffprobe"),
+        help="FFprobe executable (default: ffprobe or FFPROBE_BIN).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=int(os.environ.get("VDOAI_FFPROBE_TIMEOUT", "120")),
+        help="Timeout in seconds for each FFprobe invocation.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.timeout < 1 or args.timeout > 3600:
+        print("Error: --timeout must be between 1 and 3600 seconds.", file=sys.stderr)
+        return 2
+
+    try:
+        report = inspect_media(
+            path=args.input.expanduser().resolve(),
+            ffprobe_bin=args.ffprobe,
+            timeout_seconds=args.timeout,
+        )
+        serialized = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+        if args.output:
+            args.output.expanduser().write_text(serialized, encoding="utf-8")
+        else:
+            sys.stdout.write(serialized)
+        return 0
+    except (MediaInspectionError, OSError, ValueError) as exc:
+        print(f"VDO.ai media inspection failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
