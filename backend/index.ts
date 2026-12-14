@@ -8,6 +8,7 @@ import {
   requireAuth,
   router,
   secrets,
+  storage,
 } from '@appdeploy/sdk';
 
 type FrameInput = { timestamp: string; data: string; mimeType: string };
@@ -23,6 +24,46 @@ type ChatBody = {
   mediaHeight?: number;
 };
 type AnalysisPlanBody = { assetId?:string; query?:string; perspectiveFocus?:string; };
+type ForensicsJobRecord = {
+  id: string;
+  jobId: string;
+  type: 'media_forensics_job';
+  assetId: string;
+  ownerId: string;
+  status: string;
+  stage: string;
+  sourceStoragePrefix: string;
+  chunkCount: number;
+  chunkBytes: number;
+  chunkSha256: string[];
+  totalBytes: number;
+  mimeType: string;
+  originalName: string;
+  progressBytes: number;
+  createdAt: string;
+  updatedAt: string;
+  chainOfCustodyEvents: Array<Record<string, unknown>>;
+  reportPath?: string;
+  reportSha256?: string;
+  reportBytes?: number;
+  reportSummary?: Record<string, unknown>;
+  errorCode?: string;
+  sourceCleanupStatus?: string;
+};
+type ForensicsResultBody = {
+  jobId?: string;
+  status?: string;
+  sourceSha256?: string;
+  sourceBytes?: number;
+  verifiedChunkCount?: number;
+  errorCode?: string;
+  report?: Record<string, unknown>;
+};
+type ForensicsWorkerConfig = {
+  workerUrl: string;
+  sharedSecret: string;
+  callbackBaseUrl: string;
+};
 type MediaBody = {
   displayName?: string;
   mimeType?: string;
@@ -49,6 +90,17 @@ type MediaAssetRecord = {
   providerFileName?: string;
   sourceUrl?: string;
   lastInteractionId?: string;
+  sourceStoragePrefix?: string;
+  sourceStoredOffset?: number;
+  sourceChunkCount?: number;
+  sourceChunkHashes?: string[];
+  sourceUploadCompletedAt?: string;
+  forensicsJobId?: string;
+  forensicsStatus?: string;
+  forensicsReportPath?: string;
+  forensicsReportSha256?: string;
+  forensicsSummary?: Record<string, unknown>;
+  forensicsEvidence?: Record<string, boolean>;
   createdAt: string;
   updatedAt?: string;
 };
@@ -155,6 +207,88 @@ async function readGeminiKey(): Promise<string | null> {
   }
 }
 
+async function readForensicsWorkerConfig(): Promise<ForensicsWorkerConfig | null> {
+  try {
+    const [workerUrlRaw, sharedSecret, callbackBaseRaw] = await Promise.all([
+      secrets.readSecret('MEDIA_WORKER_URL'),
+      secrets.readSecret('MEDIA_WORKER_SHARED_SECRET'),
+      secrets.readSecret('MEDIA_WORKER_CALLBACK_BASE_URL'),
+    ]);
+    const workerUrl = new URL(workerUrlRaw.trim());
+    const callbackBase = new URL(callbackBaseRaw.trim());
+    if (workerUrl.protocol !== 'https:' || workerUrl.username || workerUrl.password
+      || workerUrl.search || workerUrl.hash || !workerUrl.hostname) return null;
+    if (callbackBase.protocol !== 'https:' || callbackBase.username || callbackBase.password
+      || callbackBase.search || callbackBase.hash
+      || !callbackBase.hostname.toLowerCase().endsWith('appdeploy.ai')) return null;
+    if (sharedSecret.trim().length < 32) return null;
+    return {
+      workerUrl: workerUrl.origin + workerUrl.pathname.replace(/\/+$/, ''),
+      sharedSecret: sharedSecret.trim(),
+      callbackBaseUrl: callbackBase.origin + callbackBase.pathname.replace(/\/+$/, ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readForensicsWorkerSecret(): Promise<string | null> {
+  try {
+    const secret = await secrets.readSecret('MEDIA_WORKER_SHARED_SECRET');
+    return secret.trim().length >= 32 ? secret.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function constantTimeTextEqual(left: string, right: string): boolean {
+  const length = Math.max(left.length, right.length);
+  let difference = left.length ^ right.length;
+  for (let i = 0; i < length; i += 1) {
+    difference |= (left.charCodeAt(i) || 0) ^ (right.charCodeAt(i) || 0);
+  }
+  return difference === 0;
+}
+
+function workerAuthorized(event: unknown, secret: string): boolean {
+  if (!event || typeof event !== 'object') return false;
+  const headers = (event as Record<string, unknown>).headers;
+  if (!headers || typeof headers !== 'object') return false;
+  const values = headers as Record<string, unknown>;
+  const authorization = Object.entries(values).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
+  return typeof authorization === 'string'
+    && constantTimeTextEqual(authorization.trim(), 'Bearer ' + secret);
+}
+
+async function sha256Hex(value: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(value);
+  const digest = await crypto.subtle.digest('SHA-256', copy.buffer as ArrayBuffer);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function forensicsChunkPath(prefix: string, index: number): string {
+  return prefix + '/chunk-' + String(index).padStart(6, '0') + '.bin';
+}
+
+function expectedChunkLength(totalBytes: number, index: number): number {
+  return Math.min(MAX_MEDIA_CHUNK_BYTES, totalBytes - index * MAX_MEDIA_CHUNK_BYTES);
+}
+
+function isActiveForensicsStatus(status: string): boolean {
+  return ['queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed'].includes(status);
+}
+
+function buildForensicsContext(asset: MediaAssetRecord): string {
+  if (asset.forensicsStatus === 'completed' && asset.forensicsSummary) {
+    return 'VDO.ai verified source-file inventory (FFprobe + SHA-256): '
+      + JSON.stringify(asset.forensicsSummary)
+      + '. The source SHA-256 verifies byte consistency, not recording authenticity. '
+      + 'This inventory does not establish C2PA signatures, detect all tampering, inspect steganography, or decrypt protected tracks.';
+  }
+  return 'VDO.ai has not completed a server-side FFprobe and source SHA-256 inventory for this asset. '
+    + 'Do not claim container/stream inspection, file hash verification, or chain-of-custody checks unless they appear in a supplied verified report.';
+}
+
 async function reserveDailyCounter(userId: string, field: 'uploads' | 'analyses', limit: number): Promise<boolean> {
   const day = new Date().toISOString().slice(0, 10);
   const safeUserId = userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 70);
@@ -219,7 +353,7 @@ async function createGeminiInteraction(key: string, payload: MediaBody, userId: 
   const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : '';
   if (!prompt || prompt.length > MAX_PROMPT_LENGTH) throw new Error('Enter a question of up to 6,000 characters.');
 
-  const input: Array<Record<string, unknown>> = [];
+  const input: Array<Record<string, unknown>> = [];\n  const technicalContext = buildForensicsContext(asset);\n  const promptWithTechnicalContext = prompt + '\\n\\n' + technicalContext;
   let sourceLabel = '';
 
   if (payload.previousInteractionId) {
@@ -228,7 +362,7 @@ async function createGeminiInteraction(key: string, payload: MediaBody, userId: 
     }
     input.push({
       type: 'text',
-      text: 'Continue the same media conversation using the previously supplied video/audio context. Cite timestamps when the evidence supports them, distinguish observation from inference, and state uncertainty instead of inventing details. Do not claim file-level forensic checks that this application has not run. User request: ' + prompt,
+      text: 'Continue the same media conversation using the previously supplied video/audio context. Cite timestamps when the evidence supports them, distinguish observation from inference, and state uncertainty instead of inventing details. Do not claim file-level forensic checks that this application has not run. User request: ' + promptWithTechnicalContext,
     });
     sourceLabel = asset.originalName || 'Media conversation';
   } else if (asset.providerFileName) {
@@ -256,7 +390,7 @@ async function createGeminiInteraction(key: string, payload: MediaBody, userId: 
     });
     input.push({
       type: 'text',
-      text: 'Analyse the complete supplied ' + mediaType + ' asset. Use timestamps where possible. For broad review requests, organize the answer as: (1) concise overview, (2) chronological scene or event timeline, (3) observed visual content and actions, (4) on-screen text when legible, (5) spoken content and approximate speaker turns when audible, (6) non-speech sounds, (7) links between audio and visual events, and (8) uncertainties and blind spots. Separate direct observations from inferences. Never invent details or overstate transcript accuracy. Do not claim raw container/codec inspection, cryptographic hash verification, C2PA signature validation, embedded attachment extraction, steganography scanning, encryption/DRM detection or decryption; those tools are not yet integrated. User request: ' + prompt,
+      text: 'Analyse the complete supplied ' + mediaType + ' asset. Use timestamps where possible. For broad review requests, organize the answer as: (1) concise overview, (2) chronological scene or event timeline, (3) observed visual content and actions, (4) on-screen text when legible, (5) spoken content and approximate speaker turns when audible, (6) non-speech sounds, (7) links between audio and visual events, and (8) uncertainties and blind spots. Separate direct observations from inferences. Never invent details or overstate transcript accuracy. Use the verified VDO.ai technical inventory supplied separately. Do not claim C2PA signature validation, arbitrary attachment extraction, steganography scanning, encryption/DRM detection or decryption unless a specific tool result is supplied. Technical inventory: ' + promptWithTechnicalContext,
     });
     sourceLabel = asset.originalName || 'Uploaded media';
   } else if (asset.sourceUrl) {
@@ -270,7 +404,7 @@ async function createGeminiInteraction(key: string, payload: MediaBody, userId: 
     });
     input.push({
       type: 'text',
-      text: 'Analyse the complete supplied media. Use timestamps where possible, distinguish observed/audible evidence from inference, and never invent details. User request: ' + prompt,
+      text: 'Analyse the complete supplied media. Use timestamps where possible, distinguish observed/audible evidence from inference, and never invent details. User request: ' + promptWithTechnicalContext,
     });
     sourceLabel = 'Public media URL';
   } else {
@@ -374,6 +508,13 @@ export const handler = router({
       if(asset.providerFileName) availableEvidence.push('original_media');
       if(asset.mimeType.startsWith('video/')) availableEvidence.push('provider_video_content');
       if(asset.mimeType.startsWith('audio/')) availableEvidence.push('provider_audio_content');
+      if (asset.forensicsStatus === 'completed' && asset.forensicsEvidence) {
+        for (const [evidenceType, available] of Object.entries(asset.forensicsEvidence)) {
+          if (available === true && ['container_stream_inventory', 'sha256_manifest', 'chain_of_custody_record'].includes(evidenceType)) {
+            availableEvidence.push(evidenceType);
+          }
+        }
+      }
       try {
         return json(buildPerspectivePlan({query,availableEvidence,perspectiveFocus:perspectiveFocus as PerspectiveFocus}));
       } catch(err:unknown) {
@@ -489,9 +630,11 @@ export const handler = router({
         const sharedQuota = await reserveDailyCounter('vidscope_public_shared', 'uploads', 10);
         if (!sharedQuota) return error('The shared daily upload capacity is currently full. Please try again tomorrow.', 429);
 
+        const forensicsConfig = await readForensicsWorkerConfig();
         const assetId = createAssetId();
         const safeName = originalName.replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 90) || 'media';
         const providerDisplayName = 'vdoai-' + assetId.slice(6) + '-' + safeName;
+        const sourceStoragePrefix = forensicsConfig ? 'vdoai-media-originals/' + assetId : undefined;
         const [stored] = await db.tx.add('media_usage', [{
           id: assetId,
           assetId,
@@ -503,6 +646,12 @@ export const handler = router({
           sizeBytes,
           status: 'uploading',
           uploadOffset: 0,
+          ...(sourceStoragePrefix ? {
+            sourceStoragePrefix,
+            sourceStoredOffset: 0,
+            sourceChunkCount: 0,
+            sourceChunkHashes: [],
+          } : {}),
           createdAt: new Date().toISOString(),
         }]);
         if (!stored) return error('Could not reserve a private media record. Please retry.', 503);
@@ -540,7 +689,7 @@ export const handler = router({
         if (!sessionStored) return error('Could not secure the provider upload session. Please retry.', 503);
         // Never return the bearer-like resumable URL to the browser. Upload bytes
         // through the authenticated VDO.ai backend to avoid provider CORS failures.
-        return json({ assetId, maxBytes: MAX_MEDIA_UPLOAD_BYTES, chunkBytes: MAX_MEDIA_CHUNK_BYTES });
+        return json({ assetId, maxBytes: MAX_MEDIA_UPLOAD_BYTES, chunkBytes: MAX_MEDIA_CHUNK_BYTES, forensicsStagingEnabled: Boolean(sourceStoragePrefix) });
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : 'Unknown upload error';
         return error('Could not prepare the media upload. ' + detail.slice(0, 220), 503);
@@ -550,11 +699,7 @@ export const handler = router({
   'POST /api/media/upload-chunk': [
     requireAuth(),
     async ({ body, user }) => {
-      const payload = (body ?? {}) as {
-        assetId?: string;
-        offset?: number;
-        chunkBase64?: string;
-      };
+      const payload = (body ?? {}) as { assetId?: string; offset?: number; chunkBase64?: string };
       const assetId = typeof payload.assetId === 'string' ? payload.assetId : '';
       const offset = Number(payload.offset);
       const encoded = typeof payload.chunkBase64 === 'string' ? payload.chunkBase64 : '';
@@ -573,33 +718,48 @@ export const handler = router({
         return error('Upload sequence mismatch. The server expects byte offset ' + currentOffset + '.', 409);
       }
       let binary = '';
-      try {
-        binary = atob(encoded);
-      } catch {
-        return error('The upload chunk encoding is invalid.', 400);
-      }
+      try { binary = atob(encoded); } catch { return error('The upload chunk encoding is invalid.', 400); }
       if (!binary.length || binary.length > MAX_MEDIA_CHUNK_BYTES) {
         return error('Upload chunks must be between 1 byte and 3 MiB.', 413);
       }
       const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index += 1) {
-        bytes[index] = binary.charCodeAt(index);
-      }
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
       const nextOffset = offset + bytes.byteLength;
       if (nextOffset > asset.sizeBytes) return error('The upload chunk exceeds the declared file size.', 413);
-      const finalChunk = nextOffset === asset.sizeBytes;
-      let uploadTarget: URL;
-      try {
-        uploadTarget = new URL(asset.providerUploadUrl);
-      } catch {
-        return error('The stored provider upload session is invalid.', 502);
+      const chunkIndex = Math.floor(offset / MAX_MEDIA_CHUNK_BYTES);
+      if (offset !== chunkIndex * MAX_MEDIA_CHUNK_BYTES
+        || bytes.byteLength !== expectedChunkLength(asset.sizeBytes, chunkIndex)) {
+        return error('Chunk boundaries must match the ordered 3 MiB upload manifest.', 400);
       }
+      const finalChunk = nextOffset === asset.sizeBytes;
+      const sourcePrefix = typeof asset.sourceStoragePrefix === 'string' ? asset.sourceStoragePrefix : '';
+      const stageOriginal = sourcePrefix === 'vdoai-media-originals/' + assetId;
+      const existingHashes = Array.isArray(asset.sourceChunkHashes) ? asset.sourceChunkHashes : [];
+      if (stageOriginal && existingHashes.length !== chunkIndex) {
+        return error('The source-byte manifest is out of sequence. Retry from the last confirmed offset.', 409);
+      }
+      const chunkSha256 = stageOriginal ? await sha256Hex(bytes) : '';
+      let uploadTarget: URL;
+      try { uploadTarget = new URL(asset.providerUploadUrl); }
+      catch { return error('The stored provider upload session is invalid.', 502); }
       if (uploadTarget.origin !== 'https://generativelanguage.googleapis.com'
         || uploadTarget.pathname !== '/upload/v1beta/files') {
         return error('The stored provider upload session is not an approved Gemini endpoint.', 403);
       }
 
       try {
+        // Preserve the exact source chunk in app-private storage before sending it to Gemini.
+        // If Gemini rejects this chunk, the same offset can safely overwrite this deterministic object on retry.
+        if (stageOriginal) {
+          const sourcePath = forensicsChunkPath(sourcePrefix, chunkIndex);
+          const [sourceStored] = await storage.write([{
+            path: sourcePath,
+            content: encoded,
+            contentType: 'application/octet-stream',
+          }]);
+          if (!sourceStored) return error('VDO.ai could not stage the original source chunk for integrity inspection.', 503);
+        }
+
         const upstream = await fetchTimed(
           asset.providerUploadUrl,
           {
@@ -615,7 +775,6 @@ export const handler = router({
         );
         const accepted = upstream.ok || (!finalChunk && upstream.status === 308);
         if (!accepted) {
-          // Do not echo the upload URL or session query string in an error message.
           const detail = (await upstream.text().catch(() => '')).slice(0, 180);
           return error('Gemini rejected upload chunk (' + upstream.status + '). ' + detail, 502);
         }
@@ -632,24 +791,22 @@ export const handler = router({
           }
         }
 
-        const record = finalChunk
-          ? {
-              uploadOffset: nextOffset,
-              providerFileName,
-              providerUploadUrl: undefined,
-              status: 'uploaded',
-              updatedAt: new Date().toISOString(),
-            }
-          : { uploadOffset: nextOffset, updatedAt: new Date().toISOString() };
+        const updatedAt = new Date().toISOString();
+        const record: Record<string, unknown> = finalChunk
+          ? { uploadOffset: nextOffset, providerFileName, providerUploadUrl: undefined, status: 'uploaded', updatedAt }
+          : { uploadOffset: nextOffset, updatedAt };
+        if (stageOriginal) {
+          record.sourceStoredOffset = nextOffset;
+          record.sourceChunkCount = chunkIndex + 1;
+          record.sourceChunkHashes = [...existingHashes, chunkSha256];
+          if (finalChunk) record.sourceUploadCompletedAt = updatedAt;
+        }
+        const condition: Record<string, unknown> = {
+          ownerId: user!.userId, type: 'media_asset', status: 'uploading', uploadOffset: currentOffset,
+        };
+        if (stageOriginal) condition.sourceStoredOffset = offset;
         const [updated] = await db.tx.update('media_usage', [{
-          id: assetId,
-          record,
-          if: {
-            ownerId: user!.userId,
-            type: 'media_asset',
-            status: 'uploading',
-            uploadOffset: currentOffset,
-          },
+          id: assetId, record, if: condition,
         }], { patch: true });
         if (!updated) {
           return error('The upload state changed while saving progress. Refresh and retry from the last confirmed chunk.', 409);
@@ -657,10 +814,12 @@ export const handler = router({
         return json({
           complete: finalChunk,
           nextOffset,
+          forensicsStaged: stageOriginal,
           file: finalChunk ? { name: providerFileName } : null,
         });
-      } catch {
-        return error('VDO.ai could not reach Gemini for this chunk. Retry the same chunk; confirmed upload progress has not been advanced.', 502);
+      } catch (err: unknown) {
+        const detail = err instanceof Error ? err.message : 'Unknown upload error';
+        return error('VDO.ai could not complete this upload chunk. Retry the same byte offset. ' + detail.slice(0, 120), 502);
       }
     },
   ],
@@ -731,6 +890,380 @@ export const handler = router({
         const detail = err instanceof Error ? err.message : 'Unknown provider error';
         return error('Could not check media processing status. ' + detail.slice(0, 180), 502);
       }
+    },
+  ],
+  'POST /api/media/forensics/start': [
+    requireAuth(),
+    async ({ body, user }) => {
+      const payload = (body ?? {}) as { assetId?: string };
+      const assetId = typeof payload.assetId === 'string' ? payload.assetId : '';
+      if (!isValidAssetId(assetId)) return error('A valid attached media reference is required.', 400);
+      const asset = await getOwnedAsset(assetId, user!.userId);
+      if (!asset) return error('Media record not found for this account.', 404);
+      if (asset.sourceUrl || !asset.providerFileName) {
+        return error('File-level forensics requires the original file uploaded from this device; public video links are not staged as source bytes.', 409);
+      }
+      const config = await readForensicsWorkerConfig();
+      if (!config) return error('The separate media-forensics worker is not configured. Configure MEDIA_WORKER_URL, MEDIA_WORKER_SHARED_SECRET and MEDIA_WORKER_CALLBACK_BASE_URL.', 503);
+      const sourcePrefix = asset.sourceStoragePrefix || '';
+      const hashes = Array.isArray(asset.sourceChunkHashes) ? asset.sourceChunkHashes : [];
+      const expectedChunks = Math.ceil(asset.sizeBytes / MAX_MEDIA_CHUNK_BYTES);
+      if (sourcePrefix !== 'vdoai-media-originals/' + assetId
+        || Number(asset.uploadOffset) !== asset.sizeBytes
+        || Number(asset.sourceStoredOffset) !== asset.sizeBytes
+        || Number(asset.sourceChunkCount) !== expectedChunks
+        || hashes.length !== expectedChunks
+        || hashes.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) {
+        return error('The original-byte staging manifest is incomplete. Re-upload this media after worker configuration.', 409);
+      }
+
+      if (asset.forensicsJobId) {
+        const [existing] = await db.get<ForensicsJobRecord>('media_usage', [asset.forensicsJobId], { consistent: true });
+        if (existing && existing.assetId === assetId && existing.ownerId === user!.userId) {
+          if (existing.status === 'completed') {
+            return json({ jobId: existing.jobId, status: existing.status, reportSummary: existing.reportSummary });
+          }
+          if (isActiveForensicsStatus(existing.status)) {
+            return json({ jobId: existing.jobId, status: existing.status, stage: existing.stage });
+          }
+        }
+      }
+
+      const jobId = 'forensics_' + crypto.randomUUID().replace(/-/g, '');
+      const now = new Date().toISOString();
+      const jobRecord: ForensicsJobRecord = {
+        id: jobId,
+        jobId,
+        type: 'media_forensics_job',
+        assetId,
+        ownerId: user!.userId,
+        status: 'queued',
+        stage: 'queued',
+        sourceStoragePrefix: sourcePrefix,
+        chunkCount: expectedChunks,
+        chunkBytes: MAX_MEDIA_CHUNK_BYTES,
+        chunkSha256: hashes,
+        totalBytes: asset.sizeBytes,
+        mimeType: asset.mimeType,
+        originalName: asset.originalName,
+        progressBytes: 0,
+        createdAt: now,
+        updatedAt: now,
+        chainOfCustodyEvents: [
+          { event: 'original_uploaded_through_authenticated_backend', at: asset.sourceUploadCompletedAt || now,
+            assetId, fileSizeBytes: asset.sizeBytes, chunkCount: expectedChunks },
+          { event: 'forensics_job_requested', at: now, actor: 'authenticated_account_user' },
+        ],
+      };
+      const previousJobId = asset.forensicsJobId;
+      try {
+        const addJob = db.tx.add('media_usage', [jobRecord as unknown as Record<string, unknown>]);
+        const linkJob = db.tx.update('media_usage', [{
+          id: assetId,
+          record: {
+            forensicsJobId: jobId,
+            forensicsStatus: 'queued',
+            forensicsReportPath: undefined,
+            forensicsReportSha256: undefined,
+            forensicsSummary: undefined,
+            forensicsEvidence: undefined,
+            updatedAt: now,
+          },
+          if: {
+            ownerId: user!.userId,
+            type: 'media_asset',
+            status: 'uploaded',
+            uploadOffset: asset.sizeBytes,
+            sourceStoredOffset: asset.sizeBytes,
+            forensicsJobId: previousJobId,
+          },
+        }], { patch: true });
+        await db.transact([addJob, linkJob]);
+      } catch {
+        return error('Could not create a unique forensics job for this asset. Refresh and retry.', 409);
+      }
+
+      const callbackBase = config.callbackBaseUrl;
+      const requestBody = {
+        job_id: jobId,
+        asset_id: assetId,
+        total_bytes: asset.sizeBytes,
+        chunk_bytes: MAX_MEDIA_CHUNK_BYTES,
+        chunk_count: expectedChunks,
+        chunk_sha256: hashes,
+        source_gateway_url: callbackBase + '/api/internal/forensics/source-chunk',
+        result_callback_url: callbackBase + '/api/internal/forensics/result',
+        original_name: asset.originalName.slice(0, 180),
+        mime_type: asset.mimeType,
+      };
+      try {
+        const response = await fetchTimed(config.workerUrl + '/v1/jobs', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + config.sharedSecret,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(requestBody),
+        }, 60000);
+        if (!response.ok) {
+          const detail = (await response.text().catch(() => '')).slice(0, 200);
+          throw new Error('Worker rejected the job (' + response.status + '). ' + detail);
+        }
+        const accepted = await response.json() as Record<string, unknown>;
+        if (accepted.job_id !== jobId) throw new Error('The worker returned a mismatched job ID.');
+        return json({ jobId, status: 'queued', stage: 'queued' }, 202);
+      } catch (err: unknown) {
+        const detail = err instanceof Error ? err.message : 'Worker dispatch failed.';
+        await db.tx.update('media_usage', [{
+          id: jobId,
+          record: { status: 'failed', stage: 'failed', errorCode: 'worker_dispatch_failed', updatedAt: new Date().toISOString() },
+          if: { ownerId: user!.userId, assetId },
+        }], { patch: true });
+        await db.tx.update('media_usage', [{
+          id: assetId,
+          record: { forensicsStatus: 'failed', updatedAt: new Date().toISOString() },
+          if: { ownerId: user!.userId, forensicsJobId: jobId },
+        }], { patch: true });
+        return error('The FFprobe worker could not accept this job. ' + detail.slice(0, 240), 503);
+      }
+    },
+  ],
+  'POST /api/media/forensics/status': [
+    requireAuth(),
+    async ({ body, user }) => {
+      const payload = (body ?? {}) as { assetId?: string };
+      const assetId = typeof payload.assetId === 'string' ? payload.assetId : '';
+      if (!isValidAssetId(assetId)) return error('Invalid media reference.', 400);
+      const asset = await getOwnedAsset(assetId, user!.userId);
+      if (!asset) return error('Media record not found for this account.', 404);
+      if (!asset.forensicsJobId) return json({ status: 'not_started' });
+      const [job] = await db.get<ForensicsJobRecord>('media_usage', [asset.forensicsJobId], { consistent: true });
+      if (!job || job.assetId !== assetId || job.ownerId !== user!.userId) return error('Forensics job not found for this account.', 404);
+
+      let status = job.status;
+      let stage = job.stage;
+      let progressBytes = Number(job.progressBytes || 0);
+      const config = await readForensicsWorkerConfig();
+      if (config && isActiveForensicsStatus(status)) {
+        try {
+          const response = await fetchTimed(config.workerUrl + '/v1/jobs/' + encodeURIComponent(job.jobId), {
+            method: 'GET',
+            headers: { Authorization: 'Bearer ' + config.sharedSecret },
+          }, 15000);
+          if (response.ok) {
+            const remote = await response.json() as Record<string, unknown>;
+            const remoteStatus = typeof remote.status === 'string' ? remote.status : status;
+            const remoteStage = typeof remote.stage === 'string' ? remote.stage : stage;
+            const remoteProgress = Number(remote.progress_bytes);
+            status = remoteStatus;
+            stage = remoteStage;
+            if (Number.isFinite(remoteProgress)) progressBytes = Math.max(0, Math.min(job.totalBytes, remoteProgress));
+            await db.tx.update('media_usage', [{
+              id: job.jobId,
+              record: {
+                status,
+                stage,
+                progressBytes,
+                errorCode: typeof remote.error_code === 'string' ? remote.error_code : job.errorCode,
+                updatedAt: new Date().toISOString(),
+              },
+              if: { ownerId: user!.userId, assetId },
+            }], { patch: true });
+          }
+        } catch {
+          // Preserve the last persisted status if the worker is temporarily unreachable.
+        }
+      }
+
+      let reportUrl: string | undefined;
+      if (job.reportPath && status === 'completed') {
+        const [signed] = await storage.url([job.reportPath]);
+        reportUrl = signed?.url;
+      }
+      return json({
+        jobId: job.jobId,
+        status,
+        stage,
+        progressBytes,
+        totalBytes: job.totalBytes,
+        progressPercent: Math.round((progressBytes / Math.max(1, job.totalBytes)) * 100),
+        errorCode: job.errorCode,
+        reportSummary: job.reportSummary || asset.forensicsSummary || null,
+        reportUrl: reportUrl || null,
+        sourceCleanupStatus: job.sourceCleanupStatus || null,
+      });
+    },
+  ],
+  'GET /api/internal/forensics/source-chunk': [
+    async ({ query, event }) => {
+      const secret = await readForensicsWorkerSecret();
+      if (!secret || !workerAuthorized(event, secret)) return error('Unauthorized worker request.', 401);
+      const jobId = typeof query.jobId === 'string' ? query.jobId : '';
+      const chunkIndex = Number(query.chunkIndex);
+      if (!/^forensics_[a-f0-9]{32}$/.test(jobId) || !Number.isSafeInteger(chunkIndex) || chunkIndex < 0) {
+        return error('Invalid source chunk request.', 400);
+      }
+      const [job] = await db.get<ForensicsJobRecord>('media_usage', [jobId], { consistent: true });
+      if (!job || job.type !== 'media_forensics_job' || !isActiveForensicsStatus(job.status)
+        || chunkIndex >= job.chunkCount || !job.sourceStoragePrefix) {
+        return error('Source chunk is not available for this job.', 404);
+      }
+      const [asset] = await db.get<MediaAssetRecord>('media_usage', [job.assetId], { consistent: true });
+      if (!asset || asset.ownerId !== job.ownerId || asset.status === 'deleted' || asset.forensicsJobId !== jobId) {
+        return error('Source asset is no longer available.', 404);
+      }
+      const path = forensicsChunkPath(job.sourceStoragePrefix, chunkIndex);
+      const [signed] = await storage.url([path]);
+      if (!signed?.url) return error('Could not create a temporary source download link.', 503);
+      return json({
+        chunkIndex,
+        sizeBytes: expectedChunkLength(job.totalBytes, chunkIndex),
+        sha256: job.chunkSha256[chunkIndex],
+        downloadUrl: signed.url,
+      });
+    },
+  ],
+  'POST /api/internal/forensics/result': [
+    async ({ body, event }) => {
+      const secret = await readForensicsWorkerSecret();
+      if (!secret || !workerAuthorized(event, secret)) return error('Unauthorized worker request.', 401);
+      const payload = (body ?? {}) as ForensicsResultBody;
+      const jobId = typeof payload.jobId === 'string' ? payload.jobId : '';
+      if (!/^forensics_[a-f0-9]{32}$/.test(jobId)) return error('Invalid worker job reference.', 400);
+      const [job] = await db.get<ForensicsJobRecord>('media_usage', [jobId], { consistent: true });
+      if (!job || job.type !== 'media_forensics_job') return error('Forensics job not found.', 404);
+      const [asset] = await db.get<MediaAssetRecord>('media_usage', [job.assetId], { consistent: true });
+      if (!asset || asset.ownerId !== job.ownerId || asset.status === 'deleted' || asset.forensicsJobId !== jobId) {
+        return error('The source asset is no longer available.', 404);
+      }
+      if (payload.status === 'failed') {
+        const errorCode = typeof payload.errorCode === 'string' && /^[a-z0-9_]{1,80}$/.test(payload.errorCode)
+          ? payload.errorCode : 'media_inspection_failed';
+        const failedAt = new Date().toISOString();
+        await db.tx.update('media_usage', [{
+          id: jobId,
+          record: {
+            status: 'failed', stage: 'failed', errorCode, updatedAt: failedAt,
+            chainOfCustodyEvents: [...(job.chainOfCustodyEvents || []), { event: 'worker_reported_failure', at: failedAt, errorCode }],
+          },
+          if: { ownerId: job.ownerId, assetId: job.assetId },
+        }], { patch: true });
+        await db.tx.update('media_usage', [{
+          id: job.assetId,
+          record: { forensicsStatus: 'failed', updatedAt: failedAt },
+          if: { ownerId: job.ownerId, forensicsJobId: jobId },
+        }], { patch: true });
+        return json({ stored: true, status: 'failed' });
+      }
+      if (payload.status !== 'completed' || !payload.report || typeof payload.report !== 'object') {
+        return error('The worker returned an unsupported result payload.', 400);
+      }
+      const report = payload.report;
+      const input = report.input && typeof report.input === 'object' ? report.input as Record<string, unknown> : {};
+      const integrity = report.integrity_check && typeof report.integrity_check === 'object'
+        ? report.integrity_check as Record<string, unknown> : {};
+      const acquisition = report.acquisition && typeof report.acquisition === 'object'
+        ? report.acquisition as Record<string, unknown> : {};
+      const reportSha = typeof input.sha256 === 'string' ? input.sha256 : '';
+      if (!/^[a-f0-9]{64}$/.test(reportSha)
+        || reportSha !== payload.sourceSha256
+        || Number(input.size_bytes) !== job.totalBytes
+        || Number(payload.sourceBytes) !== job.totalBytes
+        || Number(payload.verifiedChunkCount) !== job.chunkCount
+        || acquisition.all_chunk_hashes_verified !== true
+        || Number(acquisition.verified_chunk_count) !== job.chunkCount
+        || integrity.stable_during_inspection !== true) {
+        return error('The worker result did not pass source hash, size and stability validation.', 409);
+      }
+      const serialized = JSON.stringify(report);
+      const reportBytes = new TextEncoder().encode(serialized).byteLength;
+      if (reportBytes > 4 * 1024 * 1024) return error('The forensic report exceeds the configured report-size limit.', 413);
+      const reportPath = 'vdoai-media-forensics-reports/' + job.assetId + '/' + job.jobId + '.json';
+      const [saved] = await storage.write([{
+        path: reportPath,
+        content: serialized,
+        contentType: 'application/json',
+      }]);
+      if (!saved) return error('VDO.ai could not securely store the FFprobe report.', 503);
+      const reportSha256 = await sha256Hex(new TextEncoder().encode(serialized));
+      const summaryData = report.summary && typeof report.summary === 'object'
+        ? report.summary as Record<string, unknown> : {};
+      const tool = report.tool && typeof report.tool === 'object'
+        ? report.tool as Record<string, unknown> : {};
+      const counts = summaryData.stream_counts && typeof summaryData.stream_counts === 'object'
+        ? summaryData.stream_counts as Record<string, unknown> : {};
+      const completedAt = new Date().toISOString();
+      const summary: Record<string, unknown> = {
+        sizeBytes: job.totalBytes,
+        sha256: reportSha,
+        containerFormat: typeof summaryData.container_format_names === 'string' ? summaryData.container_format_names : null,
+        durationSeconds: summaryData.duration_seconds ?? null,
+        streamCounts: counts,
+        chapterCount: Array.isArray(report.chapters) ? report.chapters.length : 0,
+        programCount: Array.isArray(report.programs) ? report.programs.length : 0,
+        ffprobeVersion: typeof tool.version === 'string' ? tool.version : 'unknown',
+        reportSha256,
+        reportBytes,
+        inspectionStable: true,
+        verifiedChunkCount: job.chunkCount,
+        completedAt,
+      };
+      const events = [
+        ...(job.chainOfCustodyEvents || []),
+        { event: 'worker_acquired_and_verified_source', at: typeof acquisition.downloaded_at === 'string' ? acquisition.downloaded_at : completedAt, sourceSha256: reportSha },
+        { event: 'ffprobe_report_validated_and_stored', at: completedAt, reportSha256, reportBytes },
+      ];
+      const paths = Array.from({ length: job.chunkCount }, (_, index) => forensicsChunkPath(job.sourceStoragePrefix, index));
+      let cleanupOk = false;
+      try {
+        const deleted = await storage.delete(paths);
+        cleanupOk = deleted.length === paths.length && deleted.every(Boolean);
+      } catch {
+        cleanupOk = false;
+      }
+      const jobPatch: Record<string, unknown> = {
+        status: 'completed',
+        stage: 'completed',
+        progressBytes: job.totalBytes,
+        reportPath,
+        reportSha256,
+        reportBytes,
+        reportSummary: summary,
+        chainOfCustodyEvents: events,
+        sourceCleanupStatus: cleanupOk ? 'completed' : 'pending',
+        updatedAt: completedAt,
+      };
+      if (cleanupOk) {
+        jobPatch.sourceStoragePrefix = undefined;
+        jobPatch.chunkSha256 = undefined;
+      }
+      const assetPatch: Record<string, unknown> = {
+        forensicsStatus: 'completed',
+        forensicsReportPath: reportPath,
+        forensicsReportSha256: reportSha256,
+        forensicsSummary: summary,
+        forensicsEvidence: {
+          container_stream_inventory: Array.isArray(report.streams),
+          sha256_manifest: true,
+          chain_of_custody_record: events.length >= 4,
+        },
+        updatedAt: completedAt,
+      };
+      if (cleanupOk) {
+        assetPatch.sourceStoragePrefix = undefined;
+        assetPatch.sourceStoredOffset = undefined;
+        assetPatch.sourceChunkCount = undefined;
+        assetPatch.sourceChunkHashes = undefined;
+      }
+      const [jobUpdated] = await db.tx.update('media_usage', [{
+        id: jobId, record: jobPatch, if: { ownerId: job.ownerId, assetId: job.assetId },
+      }], { patch: true });
+      if (!jobUpdated) return error('The validated report was stored but its job record could not be finalized.', 503);
+      const [assetUpdated] = await db.tx.update('media_usage', [{
+        id: job.assetId, record: assetPatch, if: { ownerId: job.ownerId, forensicsJobId: jobId },
+      }], { patch: true });
+      if (!assetUpdated) return error('The validated report was stored but the asset index could not be updated.', 503);
+      return json({ stored: true, status: 'completed', reportSha256 });
     },
   ],
   'POST /api/media/interactions': [
@@ -824,6 +1357,32 @@ export const handler = router({
           );
           if (!response.ok && response.status !== 404) return error('Provider did not confirm media deletion.', 502);
         }
+        const workerConfig = await readForensicsWorkerConfig();
+        if (asset.forensicsJobId && workerConfig) {
+          await fetchTimed(workerConfig.workerUrl + '/v1/jobs/' + encodeURIComponent(asset.forensicsJobId), {
+            method: 'DELETE',
+            headers: { Authorization: 'Bearer ' + workerConfig.sharedSecret },
+          }).catch(() => null);
+        }
+        const sourcePrefix = asset.sourceStoragePrefix;
+        if (sourcePrefix) {
+          const listed = await storage.list({ prefix: sourcePrefix + '/', limit: 1000 });
+          if (listed.paths.length) {
+            const deleted = await storage.delete(listed.paths);
+            if (deleted.some(value => !value)) return error('Provider media was deleted, but VDO.ai could not confirm removal of every staged source chunk. Retry media deletion.', 502);
+          }
+        }
+        if (asset.forensicsReportPath) {
+          const [reportDeleted] = await storage.delete([asset.forensicsReportPath]);
+          if (!reportDeleted) return error('Provider media was deleted, but VDO.ai could not confirm report deletion. Retry media deletion.', 502);
+        }
+        if (asset.forensicsJobId) {
+          await db.tx.update('media_usage', [{
+            id: asset.forensicsJobId,
+            record: { status: 'cancelled', stage: 'cancelled', updatedAt: new Date().toISOString() },
+            if: { ownerId: user!.userId, assetId },
+          }], { patch: true });
+        }
         const [updated] = await db.tx.update('media_usage', [{
           id: assetId,
           record: {
@@ -831,15 +1390,24 @@ export const handler = router({
             providerFileName: undefined,
             sourceUrl: undefined,
             lastInteractionId: undefined,
+            sourceStoragePrefix: undefined,
+            sourceChunkHashes: undefined,
+            sourceChunkCount: undefined,
+            sourceStoredOffset: undefined,
+            forensicsReportPath: undefined,
+            forensicsReportSha256: undefined,
+            forensicsSummary: undefined,
+            forensicsEvidence: undefined,
             deletedAt: new Date().toISOString(),
           },
           if: { ownerId: user!.userId, type: 'media_asset' },
         }], { patch: true });
         if (!updated) return error('Media deletion could not be recorded. Refresh and retry.', 409);
         return json({ deleted: true });
-      } catch {
-        return error('Could not delete the provider media file.', 502);
+      } catch (err: unknown) {
+        const detail = err instanceof Error ? err.message : 'Unknown media cleanup error';
+        return error('Could not complete media cleanup. ' + detail.slice(0, 180), 502);
       }
     },
-  ],
+  ]
 });
