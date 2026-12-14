@@ -1285,3 +1285,83 @@ button:disabled {
   font-size: 8px;
   line-height: 1.45;
 }
+
+
+/* Asynchronous source-integrity and FFprobe panel */
+.forensics-panel {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #e2e6ef;
+  border-radius: 8px;
+  background: #fff;
+}
+.forensics-panel-heading,
+.forensics-progress-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.forensics-panel-heading strong,
+.forensics-progress-heading strong {
+  color: #4f5a75;
+  font-size: 9px;
+}
+.forensics-panel-heading span,
+.forensics-progress-heading span,
+.forensics-panel p,
+.forensics-panel small {
+  color: #818ba1;
+  font-size: 8px;
+  line-height: 1.5;
+}
+.forensics-panel p { margin: 0; }
+.forensics-start-button,
+.forensics-report-button {
+  justify-self: start;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid #dcdff0;
+  border-radius: 7px;
+  background: #f8f8ff;
+  color: #555a8e;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.forensics-start-button:disabled,
+.forensics-report-button:disabled { opacity: .6; cursor: wait; }
+.forensics-progress {
+  display: grid;
+  gap: 5px;
+}
+.forensics-progress progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  accent-color: #685be8;
+}
+.forensics-progress small { color: #8a93a6; font-size: 8px; }
+.forensics-report-summary {
+  display: grid;
+  gap: 3px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: #f8f9fc;
+  color: #5e6880;
+  font-size: 8px;
+}
+.forensics-report-summary small {
+  overflow-wrap: anywhere;
+}
+.forensics-error-code { color: #9a5c4e !important; overflow-wrap: anywhere; }
+.forensics-disclaimer { color: #8d95a6 !important; }
+@media (max-width: 560px) {
+  .forensics-start-button,
+  .forensics-report-button { width: 100%; justify-self: stretch; }
+}

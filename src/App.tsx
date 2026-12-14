@@ -28,7 +28,27 @@ type MediaAsset = {
     duration?: number;
     width?: number;
     height?: number;
+    forensicsStagingEnabled?: boolean;
     engine: 'gemini' | 'sampled';
+};
+type ForensicsJobState = {
+    jobId: string;
+    status: string;
+    stage?: string;
+    progressPercent?: number;
+    reportSummary?: {
+        sizeBytes?: number;
+        sha256?: string;
+        containerFormat?: string | null;
+        durationSeconds?: string | number | null;
+        streamCounts?: Record<string, number>;
+        ffprobeVersion?: string;
+        completedAt?: string;
+        reportSha256?: string;
+    } | null;
+    reportUrl?: string | null;
+    errorCode?: string | null;
+    sourceCleanupStatus?: string | null;
 };
 type AuthUser = { userId: string; name?: string; email?: string; picture?: string };
 type PerspectivePlanSummary = {
@@ -252,6 +272,10 @@ export default function App() {
     const [user, setUser] = useState<AuthUser | null>(null);
     const [authReady, setAuthReady] = useState(false);
     const [geminiConfigured, setGeminiConfigured] = useState(false);
+    const [forensicsConfigured, setForensicsConfigured] = useState(false);
+    const [forensicsStarting, setForensicsStarting] = useState(false);
+    const [forensicsJob, setForensicsJob] = useState<ForensicsJobState | null>(null);
+    const [forensicsError, setForensicsError] = useState('');
     const [media, setMedia] = useState<MediaAsset | null>(null);
     const [frames, setFrames] = useState<Frame[]>([]);
     const [sampleAudio, setSampleAudio] = useState<{ data: string; mimeType: string } | null>(null);
@@ -278,7 +302,49 @@ export default function App() {
 
     useEffect(() => {
         setPerspectivePlan(null);
+        setForensicsJob(null);
+        setForensicsError('');
     }, [media?.assetId, media?.name, media?.engine]);
+
+    useEffect(() => {
+        const assetId = media?.assetId;
+        const jobId = forensicsJob?.jobId;
+        const activeStatuses = new Set(['queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed', 'cancel_requested']);
+        if (!assetId || !jobId || !activeStatuses.has(forensicsJob?.status || '')) return;
+
+        let stopped = false;
+        let timer: number | undefined;
+        const poll = async () => {
+            try {
+                const response = await api.post('/api/media/forensics/status', { assetId });
+                const data = response.data as Record<string, unknown>;
+                if (!stopped && typeof data.status === 'string' && data.status !== 'not_started') {
+                    setForensicsJob({
+                        jobId: typeof data.jobId === 'string' ? data.jobId : jobId,
+                        status: data.status,
+                        stage: typeof data.stage === 'string' ? data.stage : undefined,
+                        progressPercent: Number.isFinite(Number(data.progressPercent)) ? Number(data.progressPercent) : 0,
+                        reportSummary: data.reportSummary && typeof data.reportSummary === 'object'
+                            ? data.reportSummary as ForensicsJobState['reportSummary']
+                            : null,
+                        reportUrl: typeof data.reportUrl === 'string' ? data.reportUrl : null,
+                        errorCode: typeof data.errorCode === 'string' ? data.errorCode : null,
+                        sourceCleanupStatus: typeof data.sourceCleanupStatus === 'string' ? data.sourceCleanupStatus : null
+                    });
+                    setForensicsError('');
+                }
+            } catch (err) {
+                if (!stopped) setForensicsError(err instanceof Error ? err.message : 'Could not refresh forensic job status.');
+            } finally {
+                if (!stopped) timer = window.setTimeout(poll, 5000);
+            }
+        };
+        timer = window.setTimeout(poll, 2500);
+        return () => {
+            stopped = true;
+            if (timer !== undefined) window.clearTimeout(timer);
+        };
+    }, [media?.assetId, forensicsJob?.jobId, forensicsJob?.status]);
 
     useEffect(() => {
         let alive = true;
@@ -291,6 +357,7 @@ export default function App() {
                 if (!alive) return;
                 setUser(currentUser as AuthUser | null);
                 setGeminiConfigured(Boolean(status.data?.geminiConfigured));
+                setForensicsConfigured(Boolean(status.data?.forensicsConfigured));
             } catch {
                 if (alive) setNotice('Some account or provider settings could not be loaded.');
             } finally {
@@ -314,6 +381,56 @@ export default function App() {
             await auth.signInWithRedirect();
         } catch (err) {
             setNotice(err instanceof Error ? err.message : 'Sign-in could not start. Please retry.');
+        }
+    }
+
+    async function refreshForensicsStatus(assetId: string) {
+        const response = await api.post('/api/media/forensics/status', { assetId });
+        const data = response.data as Record<string, unknown>;
+        if (data.status === 'not_started') {
+            setForensicsJob(null);
+            return null;
+        }
+        const next: ForensicsJobState = {
+            jobId: typeof data.jobId === 'string' ? data.jobId : '',
+            status: typeof data.status === 'string' ? data.status : 'unknown',
+            stage: typeof data.stage === 'string' ? data.stage : undefined,
+            progressPercent: Number.isFinite(Number(data.progressPercent)) ? Number(data.progressPercent) : 0,
+            reportSummary: data.reportSummary && typeof data.reportSummary === 'object'
+                ? data.reportSummary as ForensicsJobState['reportSummary']
+                : null,
+            reportUrl: typeof data.reportUrl === 'string' ? data.reportUrl : null,
+            errorCode: typeof data.errorCode === 'string' ? data.errorCode : null,
+            sourceCleanupStatus: typeof data.sourceCleanupStatus === 'string' ? data.sourceCleanupStatus : null
+        };
+        setForensicsJob(next);
+        setForensicsError('');
+        return next;
+    }
+
+    async function startForensics() {
+        const current = media;
+        if (!current?.assetId || current.engine !== 'gemini' || current.sourceUrl
+            || !current.forensicsStagingEnabled || forensicsStarting) return;
+        setForensicsStarting(true);
+        setForensicsError('');
+        try {
+            const response = await api.post('/api/media/forensics/start', { assetId: current.assetId });
+            const jobId = typeof response.data?.jobId === 'string' ? response.data.jobId : '';
+            if (!jobId) throw new Error('The backend did not return a forensic job ID.');
+            setForensicsJob({
+                jobId,
+                status: typeof response.data?.status === 'string' ? response.data.status : 'queued',
+                stage: typeof response.data?.stage === 'string' ? response.data.stage : 'queued',
+                progressPercent: 0,
+                reportSummary: response.data?.reportSummary || null
+            });
+            setNotice('FFprobe and source-integrity inspection has been queued. Gemini analysis remains available.');
+            await refreshForensicsStatus(current.assetId);
+        } catch (err) {
+            setForensicsError(err instanceof Error ? err.message : 'Could not start the forensic inspection.');
+        } finally {
+            setForensicsStarting(false);
         }
     }
 
@@ -367,6 +484,7 @@ export default function App() {
             sizeBytes: file.size
         });
         const assetId = session.data?.assetId;
+        const forensicsStagingEnabled = Boolean(session.data?.forensicsStagingEnabled);
         if (typeof assetId !== 'string' || !assetId.startsWith('asset_')) {
             throw new Error('The backend did not create a private media ownership record.');
         }
@@ -399,6 +517,7 @@ export default function App() {
                 sizeBytes: file.size,
                 assetId,
                 fileName: providerFile.name,
+                forensicsStagingEnabled,
                 engine: 'gemini'
             });
             throw new Error('The file uploaded, but Gemini is still processing it. The media remains attached; use it again shortly without re-uploading.');
@@ -410,6 +529,7 @@ export default function App() {
             sizeBytes: file.size,
             assetId,
             fileName: providerFile.name,
+            forensicsStagingEnabled,
             engine: 'gemini'
         };
         if (kind === 'video') {
@@ -425,7 +545,11 @@ export default function App() {
         setInteractionId('');
         setPendingInteractionId('');
         setPendingAssetId('');
-        setNotice('Upload complete. ' + file.name + ' is attached and ready for full-media AI analysis.');
+        setForensicsJob(null);
+        setForensicsError('');
+        setNotice(forensicsStagingEnabled
+            ? 'Upload complete. Original chunks are staged for optional FFprobe integrity inspection.'
+            : 'Upload complete. The media is ready for Gemini analysis. File-level forensics will require worker configuration and a fresh upload.');
     }
 
     async function chooseVideo(file?: File) {
@@ -568,6 +692,8 @@ export default function App() {
     async function removeMedia(): Promise<boolean> {
         const current = media;
         setMedia(null);
+        setForensicsJob(null);
+        setForensicsError('');
         setFrames([]);
         setSampleAudio(null);
         setInteractionId('');
@@ -965,6 +1091,57 @@ export default function App() {
                             </select>
                         </label>
                         <p>Choose how VDO.ai explains the evidence and which technical lens to prioritize. These settings do not profile the viewer or identify anyone as criminal.</p>
+                        {media?.engine === 'gemini' && media.assetId && !media.sourceUrl && media.sizeBytes > 0 && (
+                            <div className="forensics-panel">
+                                <div className="forensics-panel-heading">
+                                    <strong>Original-file integrity and FFprobe inventory</strong>
+                                    <span>Separate from AI scene understanding</span>
+                                </div>
+                                {!forensicsConfigured ? (
+                                    <p>The separate forensic worker is not configured. Gemini analysis continues to work; file-level inspection becomes available after the worker and its secure backend settings are configured.</p>
+                                ) : !media.forensicsStagingEnabled ? (
+                                    <p>This file was uploaded before original-byte staging was enabled. Re-upload this file after worker setup to create the verified source manifest needed for FFprobe.</p>
+                                ) : (
+                                    <>
+                                        {!forensicsJob || forensicsJob.status === 'failed' || forensicsJob.status === 'cancelled' ? (
+                                            <button className="forensics-start-button" onClick={() => void startForensics()} disabled={forensicsStarting || uploading || loading}>
+                                                {forensicsStarting ? 'Starting inspection…' : forensicsJob?.status === 'failed' ? 'Retry FFprobe inspection' : 'Run source integrity + FFprobe scan'}
+                                            </button>
+                                        ) : (
+                                            <div className="forensics-progress">
+                                                <div className="forensics-progress-heading">
+                                                    <strong>{forensicsJob.status === 'completed' ? 'Inspection completed' : forensicsJob.status === 'callback_failed' ? 'Delivering verified report…' : 'Inspection ' + forensicsJob.status}</strong>
+                                                    <span>{forensicsJob.stage || forensicsJob.status}</span>
+                                                </div>
+                                                <progress max={100} value={forensicsJob.progressPercent || 0} />
+                                                <small>{Math.round(forensicsJob.progressPercent || 0)}% of original bytes verified and processed</small>
+                                            </div>
+                                        )}
+                                        {forensicsJob?.reportSummary && (
+                                            <div className="forensics-report-summary">
+                                                <span>{forensicsJob.reportSummary.containerFormat || 'Container details unavailable'}</span>
+                                                <span>{forensicsJob.reportSummary.streamCounts
+                                                    ? Object.entries(forensicsJob.reportSummary.streamCounts).filter(([, count]) => count > 0).map(([type, count]) => count + ' ' + type).join(' · ')
+                                                    : 'Stream counts unavailable'}</span>
+                                                <small>SHA-256: {forensicsJob.reportSummary.sha256 || 'not returned'}</small>
+                                                {forensicsJob.reportSummary.ffprobeVersion && <small>FFprobe {forensicsJob.reportSummary.ffprobeVersion}</small>}
+                                            </div>
+                                        )}
+                                        {forensicsJob?.status === 'completed' && forensicsJob.reportUrl && (
+                                            <button className="forensics-report-button" onClick={() => window.open(forensicsJob.reportUrl || '', '_blank', 'noopener,noreferrer')}>
+                                                Open full forensic JSON report
+                                            </button>
+                                        )}
+                                        {forensicsJob?.status && !['completed', 'queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed'].includes(forensicsJob.status) && (
+                                            <small className="forensics-error-code">Worker status: {forensicsJob.status}{forensicsJob.errorCode ? ' · ' + forensicsJob.errorCode : ''}</small>
+                                        )}
+                                    </>
+                                )}
+                                {forensicsError && <small className="forensics-error-code">{forensicsError}</small>}
+                                <small className="forensics-disclaimer">SHA-256 verifies byte consistency, not whether the recording itself is authentic. Staged source chunks are removed after the report is safely stored; media deletion also removes the report.</small>
+                            </div>
+                        )}
+
                         {perspectivePlan && (
                             <div className="analysis-plan-summary" role="status" aria-live="polite">
                                 <div className="analysis-plan-heading">
