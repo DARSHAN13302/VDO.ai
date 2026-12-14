@@ -1,0 +1,77 @@
+# VDO.ai asynchronous media-forensics service
+
+This FastAPI service runs the repository's existing FFprobe inventory analyzer behind a private, authenticated asynchronous job API. It is designed as a separate container service, not as a long-running task inside an AppDeploy serverless request.
+
+## What it does
+
+- Accepts a job envelope from the authenticated VDO.ai backend.
+- Persists job state in SQLite (WAL mode) on a mounted persistent volume.
+- Downloads original-media chunks one at a time through VDO.ai's authenticated source gateway.
+- Requests a fresh short-lived signed object URL for each chunk; signed URLs are not stored in the durable job queue.
+- Verifies every downloaded chunk against the SHA-256 manifest created during the authenticated upload.
+- Reassembles the file on disk, verifies the overall SHA-256, then runs the existing FFprobe analyzer.
+- Verifies the source hash remained stable during FFprobe inspection.
+- Returns the complete report to the authenticated VDO.ai result callback and deletes the temporary local media file.
+- Supports status checks and cancellation requests.
+
+## API
+
+All /v1 routes require Authorization: Bearer VDOAI_WORKER_SHARED_SECRET.
+
+- GET /healthz — liveness.
+- GET /readyz — readiness; fails closed when the shared secret is not configured.
+- POST /v1/jobs — enqueue an idempotent job; returns HTTP 202.
+- GET /v1/jobs/{job_id} — read status and progress.
+- DELETE /v1/jobs/{job_id} — cancel queued work or request cancellation of running work.
+
+The backend-to-worker job request includes a list of expected chunk SHA-256 values, file length, MIME type, original file name, and two HTTPS callback URLs. The worker authenticates its callbacks using the same shared secret. Callback and source-gateway hostnames are allowlisted.
+
+## Run locally with Docker
+
+From the repository root, create a random secret with at least 32 characters and set it in your shell. Do not commit the value.
+
+PowerShell:
+
+\u0060\u0060\u0060powershell
+$env:VDOAI_WORKER_SHARED_SECRET = "<set-a-random-secret-of-at-least-32-characters>"
+docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics .
+docker volume create vdoai-forensics-data
+docker run --rm -p 8080:8080 -e VDOAI_WORKER_SHARED_SECRET=$env:VDOAI_WORKER_SHARED_SECRET -e VDOAI_APPDEPLOY_API_HOSTS=api-v2.appdeploy.ai -v vdoai-forensics-data:/data --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 2g --cpus 2 vdoai-forensics
+\u0060\u0060\u0060
+
+Linux/macOS:
+
+\u0060\u0060\u0060bash
+export VDOAI_WORKER_SHARED_SECRET='set-a-random-secret-of-at-least-32-characters'
+docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics .
+docker volume create vdoai-forensics-data
+docker run --rm -p 8080:8080 \
+  -e VDOAI_WORKER_SHARED_SECRET="$VDOAI_WORKER_SHARED_SECRET" \
+  -e VDOAI_APPDEPLOY_API_HOSTS=api-v2.appdeploy.ai \
+  -v vdoai-forensics-data:/data \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m \
+  --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 \
+  --memory 2g --cpus 2 \
+  vdoai-forensics
+\u0060\u0060\u0060
+
+Check readiness with GET http://localhost:8080/readyz. The worker needs outbound HTTPS access to the configured AppDeploy API host and approved object-storage hosts. Do not expose the service publicly without TLS, firewall restrictions and a high-entropy shared secret.
+
+## Environment
+
+- VDOAI_WORKER_SHARED_SECRET — required; use the same secret in AppDeploy's backend secret store.
+- VDOAI_WORKER_DATA_DIR — defaults to /data; mount persistent disk here.
+- VDOAI_APPDEPLOY_API_HOSTS — comma-separated exact callback/source-gateway hosts; defaults to api-v2.appdeploy.ai.
+- VDOAI_STORAGE_HOST_SUFFIXES — allowed HTTPS object-storage suffixes; defaults to .amazonaws.com,.appdeploy.ai.
+
+Use exactly one Uvicorn worker per container. The SQLite-backed queue serializes claims across process restarts when the same persistent volume is retained. For horizontal scale, migrate the queue to a shared durable database/queue and use one worker process per isolated volume.
+
+## Security and operational limitations
+
+- The worker does not accept arbitrary filesystem paths or caller-supplied shell commands.
+- Media containers, tags and stream metadata are untrusted input. FFprobe runs as an unprivileged user in a constrained container; production still needs patched FFmpeg builds, hardened seccomp/AppArmor, egress policy, disk quotas, resource limits and monitoring.
+- The service does not decrypt DRM, guess keys, extract arbitrary attachments, detect steganography, determine deepfakes, or certify authenticity.
+- The application-maintained event log is not a certified or independently tamper-proof forensic chain of custody.
+- A SHA-256 match establishes byte consistency between upload, transfer and inspection; it does not establish that the recording itself is genuine.
+- Worker reports can contain device metadata and location tags. Store and share them only for an authorized purpose.
+- The job queue and report files require persistent storage. Ephemeral container filesystems are not supported.
