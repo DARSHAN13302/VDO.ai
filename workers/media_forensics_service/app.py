@@ -36,7 +36,7 @@ def utc_now() -> str:
 @dataclass(frozen=True)
 class Settings:
     shared_secret: str
-    data_dir: Path = Path(os.environ.get("VDOAI_WORKER_DATA_DIR", "/data"))
+    data_dir: Path = Path(os.environ.get("VDOAI_WORKER_DATA_DIR", "/tmp/vdoai-media-forensics"))
     max_chunk_bytes: int = MAX_CHUNK_BYTES
     ffprobe_timeout_seconds: int = 3600
     allowed_gateway_hosts: frozenset[str] = field(default_factory=lambda: frozenset(

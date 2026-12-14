@@ -60,7 +60,7 @@ Check readiness with GET http://localhost:8080/readyz. The worker needs outbound
 ## Environment
 
 - VDOAI_WORKER_SHARED_SECRET — required; use the same secret in AppDeploy's backend secret store.
-- VDOAI_WORKER_DATA_DIR — defaults to /data; mount persistent disk here.
+- VDOAI_WORKER_DATA_DIR — defaults to /tmp/vdoai-media-forensics for local development. The Docker image sets /data; mount a persistent disk there for any hosted environment.
 - VDOAI_APPDEPLOY_API_HOSTS — comma-separated exact callback/source-gateway hosts; defaults to api-v2.appdeploy.ai.
 - VDOAI_STORAGE_HOST_SUFFIXES — allowed HTTPS object-storage suffixes; defaults to .amazonaws.com,.appdeploy.ai.
 
