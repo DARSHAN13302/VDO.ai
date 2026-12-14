@@ -66,6 +66,17 @@ class MediaInventoryTests(unittest.TestCase):
         self.assertEqual(result["status"], "not_observed_by_ffprobe")
         self.assertIn("does not prove", result["interpretation"])
 
+    def test_hash_change_during_probe_is_reported(self):
+        probe_data = {"format": {"format_name": "mov"}, "streams": []}
+        with patch.object(
+            analyze,
+            "run_ffprobe",
+            return_value={"version": "ffprobe-test", "data": probe_data, "stderr": ""},
+        ), patch.object(analyze, "sha256_file", side_effect=["before", "after"]):
+            report = analyze.inspect_media(self.media_path)
+        self.assertFalse(report["integrity_check"]["stable_during_inspection"])
+        self.assertIn("changed while", report["warnings"][0])
+
     def test_empty_file_is_rejected_before_probe(self):
         self.media_path.write_bytes(b"")
         with patch.object(analyze, "run_ffprobe") as probe:

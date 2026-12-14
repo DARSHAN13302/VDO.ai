@@ -169,6 +169,8 @@ def build_report(
     path: Path,
     probe_result: dict[str, Any],
     generated_at: str | None = None,
+    hash_before: str | None = None,
+    hash_after: str | None = None,
 ) -> dict[str, Any]:
     probe_data = probe_result.get("data")
     if not isinstance(probe_data, dict):
@@ -203,9 +205,22 @@ def build_report(
         "input": {
             "filename": path.name,
             "size_bytes": stat.st_size,
-            "sha256": sha256_file(path),
+            "sha256": hash_after or sha256_file(path),
             "hash_algorithm": "SHA-256",
-            "original_bytes_modified": False,
+        },
+        "integrity_check": {
+            "stable_during_inspection": (
+                hash_before == hash_after if hash_before and hash_after else None
+            ),
+            "note": (
+                "The input hash before and after FFprobe matched."
+                if hash_before and hash_after and hash_before == hash_after
+                else
+                "The input hash changed during inspection; treat the report as non-stable."
+                if hash_before and hash_after
+                else
+                "Only one hash was available; file stability was not verified."
+            ),
         },
         "tool": {
             "name": "FFprobe",
@@ -227,6 +242,11 @@ def build_report(
         "subtitles": subtitles,
         "attachments": attachments,
         "protection_indicators": _protection_indicators(probe_data),
+        "warnings": (
+            ["The source bytes changed while FFprobe was running."]
+            if hash_before and hash_after and hash_before != hash_after
+            else []
+        ),
         "limitations": [
             "This report reflects FFprobe-visible metadata only.",
             "It does not decode protected media or bypass DRM.",
@@ -249,12 +269,19 @@ def inspect_media(
     if path.stat().st_size <= 0:
         raise MediaInspectionError("Input file is empty.")
 
+    hash_before = sha256_file(path)
     probe_result = run_ffprobe(
         path=path,
         ffprobe_bin=ffprobe_bin,
         timeout_seconds=timeout_seconds,
     )
-    return build_report(path, probe_result)
+    hash_after = sha256_file(path)
+    return build_report(
+        path,
+        probe_result,
+        hash_before=hash_before,
+        hash_after=hash_after,
+    )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -289,8 +316,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
+        input_path = args.input.expanduser().resolve()
+        output_path = args.output.expanduser().resolve() if args.output else None
+        if output_path is not None and output_path == input_path:
+            print("Error: report output must not overwrite the original media file.", file=sys.stderr)
+            return 2
         report = inspect_media(
-            path=args.input.expanduser().resolve(),
+            path=input_path,
             ffprobe_bin=args.ffprobe,
             timeout_seconds=args.timeout,
         )

@@ -4,7 +4,7 @@ This is the first deterministic media-forensics component in the repository. It 
 
 ## What it does
 
-- Computes SHA-256 by reading fixed-size blocks, so the file is not loaded fully into RAM.
+- Computes SHA-256 before and after FFprobe by reading fixed-size blocks, so the file is not loaded fully into RAM; it flags a source whose hash changes during inspection.
 - Uses FFprobe to inspect container format, duration, streams, audio/video/subtitle/data tracks, chapters, programs and exposed metadata.
 - Lists attachment streams and subtitle streams.
 - Reports possible encryption/protection markers only when they are visible in the FFprobe output.
@@ -25,7 +25,7 @@ It does not extract arbitrary embedded attachments, decode DRM-protected content
 python analyze.py /path/to/recording.mp4 --output report.json
 ```
 
-The input file is not modified. The report can include metadata and tags that reveal personal information (for example, device or location fields). Store and share the JSON accordingly.
+The input file is opened for reading only; the CLI refuses an output path that resolves to the same file. The report can include metadata and tags that reveal personal information (for example, device or location fields). Store and share the JSON accordingly.
 
 ## Run tests
 
