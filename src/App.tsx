@@ -1133,7 +1133,12 @@ export default function App() {
                                             </button>
                                         )}
                                         {forensicsJob?.status === 'completed' && forensicsJob.sourceCleanupStatus === 'pending' && (
-                                            <small className="forensics-error-code forensics-cleanup-note">The report is saved. Temporary source-chunk cleanup is still pending; it will be retried on the next status refresh or completed when this media is deleted.</small>
+                                            <>
+                                                <small className="forensics-error-code forensics-cleanup-note">The report is saved. Temporary source-chunk cleanup has not yet been confirmed. You can retry the cleanup check or delete this media.</small>
+                                                <button className="forensics-report-button" onClick={() => media?.assetId && void refreshForensicsStatus(media.assetId)} disabled={loading || forensicsStarting}>
+                                                    Retry cleanup check
+                                                </button>
+                                            </>
                                         )}
                                         {forensicsJob?.status && !['completed', 'queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed'].includes(forensicsJob.status) && (
                                             <small className="forensics-error-code">Worker status: {forensicsJob.status}{forensicsJob.errorCode ? ' · ' + forensicsJob.errorCode : ''}</small>
