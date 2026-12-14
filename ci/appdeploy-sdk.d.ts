@@ -15,14 +15,21 @@ declare module "@appdeploy/sdk" {
     generate(input: Record<string, unknown>): Promise<{ text?: string }>;
   };
 
+  declare const dbOperationBrand: unique symbol;
+  export interface DbOperation<T> extends PromiseLike<T> {
+    readonly [dbOperationBrand]: true;
+    catch: Promise<T>["catch"];
+    finally: Promise<T>["finally"];
+  }
+
   export const db: {
     get<T = Record<string, unknown>>(
       table: string,
       ids: string[],
       options?: { consistent?: boolean }
-    ): Promise<Array<T | null | undefined>>;
+    ): Promise<Array<T | null>>;
     tx: {
-      add(table: string, records: unknown[]): Promise<unknown[]>;
+      add(table: string, records: Array<Record<string, unknown>>): DbOperation<Array<string | null>>;
       update(
         table: string,
         updates: Array<{
@@ -31,9 +38,11 @@ declare module "@appdeploy/sdk" {
           if?: Record<string, unknown>;
         }>,
         options?: { patch?: boolean }
-      ): Promise<unknown[]>;
+      ): DbOperation<boolean[]>;
     };
-    transact(operations: Array<Promise<unknown>>): Promise<unknown[]>;
+    transact<const T extends readonly DbOperation<unknown>[]>(
+      operations: T
+    ): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }>;
   };
 
   export const secrets: {
@@ -47,9 +56,9 @@ declare module "@appdeploy/sdk" {
       content: string;
       contentType: string;
     }>): Promise<boolean[]>;
-    read(paths: string[]): Promise<Array<{ content?: string | null }>>;
-    url(paths: string[]): Promise<Array<{ url?: string | null }>>;
-    list(options: { prefix?: string; limit?: number }): Promise<{ paths: string[] }>;
+    read(paths: string[]): Promise<Array<{ path: string; content: string | null }>>;
+    url(paths: string[]): Promise<Array<{ path: string; url: string }>>;
+    list(options?: { prefix?: string; limit?: number; nextToken?: string }): Promise<{ paths: string[]; nextToken?: string }>;
     delete(paths: string[]): Promise<boolean[]>;
   };
 
