@@ -20,7 +20,7 @@ Protect original media and analysis records, prevent cross-account access, isola
 
 ## Not implemented yet
 
-- Isolated FFmpeg/FFprobe worker or malware quarantine pipeline.
+- Production-deployed, isolated FFmpeg/FFprobe worker or malware quarantine pipeline. A local CLI starter is present in `workers/media_forensics`; it is not connected to the hosted upload pipeline.
 - SHA-256 evidence manifests and post-upload hash verification.
 - C2PA signature/manifest validation.
 - Embedded attachment extraction, general file carving or steganography checks.

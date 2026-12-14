@@ -19,7 +19,7 @@ VDO.ai is an AI-assisted video and audio intelligence workspace. The product dir
 
 - Full-media upload cap: **1.5 GiB per file**. The limit has intentionally not been raised.
 - Google Cloud Gemini video documentation currently restricts a Cloud Storage media input to just under 2 GiB per file. A source above 5 GB therefore requires object storage, segmentation and multiple analysis jobs.
-- This release does not yet run FFprobe/MediaInfo/ExifTool on the original bytes, enumerate every stream and attachment, extract all subtitle formats, compute a verified SHA-256 evidence manifest, validate C2PA signatures, perform steganography analysis, carve arbitrary embedded payloads or inspect/decrypt DRM-protected tracks.
+- The hosted release does not yet run FFprobe/MediaInfo/ExifTool against original uploads or integrate the local FFprobe starter worker. It does not yet compute a cloud-verified evidence manifest, validate C2PA signatures, perform steganography analysis, carve arbitrary embedded payloads or inspect/decrypt DRM-protected tracks.
 - Gemini video sampling is not a forensic frame-by-frame decode. Normal video sampling is approximately one frame per second and audio processing is low bitrate mono; rapid motion and subtle sound can be missed.
 - Encrypted media cannot be made semantically readable without a valid authorized key or a lawful clear copy. VDO.ai will not bypass DRM or guess keys.
 - No independent security audit, penetration test, load test or certification has been completed.
@@ -44,6 +44,19 @@ See [docs/ANALYSIS_PIPELINE.md](docs/ANALYSIS_PIPELINE.md) and [docs/TECHNICAL_R
 - Backend: AppDeploy serverless HTTP router and authenticated handlers.
 - Current AI provider: Gemini. The API key is stored only in encrypted AppDeploy backend secret `GEMINI_API_KEY`.
 - Existing `media_usage` records persist quotas and account-bound media metadata. The browser sends ordered 3 MiB chunks to authenticated VDO.ai endpoints; the backend forwards them to Gemini. The browser never receives the API key or temporary Gemini upload URL.
+
+## Local deterministic inventory starter
+
+The repository now includes [workers/media_forensics](workers/media_forensics), a local FFprobe inventory CLI. It streams SHA-256 hashing and reports FFprobe-visible format, stream, subtitle, chapter, program and attachment metadata. It is not yet connected to the hosted application or a cloud job queue. Its unit tests use synthetic fixtures; a real-format integration corpus is still required.
+
+Run it locally with:
+
+```bash
+python workers/media_forensics/analyze.py /path/to/video.mp4 --output report.json
+python -m unittest discover -s workers/media_forensics -v
+```
+
+See [the worker README](workers/media_forensics/README.md) for Docker instructions and limitations.
 
 ## Local development
 
