@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "product": "VDO.ai",
-  "status": "design_catalog_not_integrated",
+  "status": "serverless_planner_integrated; specialist_analyzers_not_integrated",
   "principle": "Select an analysis perspective only when its required evidence is available. A profile defines an analysis plan, not proof that its analyzer is implemented.",
   "evidence_types": [
     "original_media",
@@ -42,7 +42,7 @@
       "family": "human_media",
       "purpose": "Explain what can be seen, heard, read and navigated in the recording.",
       "required_inputs": [
-        "decoded_video"
+        "provider_media_content"
       ],
       "optional_inputs": [
         "decoded_audio",
@@ -77,7 +77,7 @@
       "family": "human_media",
       "purpose": "Inspect shots, edits, transitions, framing, overlays, soundtrack and production structure.",
       "required_inputs": [
-        "decoded_video"
+        "provider_video_content"
       ],
       "optional_inputs": [
         "decoded_audio",
@@ -111,7 +111,8 @@
       "family": "media_technical",
       "purpose": "Inspect container, streams, codecs, timestamps, compression, colour and playback compatibility.",
       "required_inputs": [
-        "original_media"
+        "original_media",
+        "container_stream_inventory"
       ],
       "optional_inputs": [
         "container_metadata",
@@ -146,7 +147,8 @@
       "family": "capture_hardware",
       "purpose": "Examine capture sensor settings, optics, calibration and image-signal processing evidence.",
       "required_inputs": [
-        "original_media"
+        "original_media",
+        "camera_capture_metadata"
       ],
       "optional_inputs": [
         "camera_metadata",
@@ -551,7 +553,10 @@
       "family": "trust_governance",
       "purpose": "Preserve originals and assess hashes, structural anomalies, provenance and limitations.",
       "required_inputs": [
-        "original_media"
+        "original_media",
+        "container_stream_inventory",
+        "sha256_manifest",
+        "chain_of_custody_record"
       ],
       "optional_inputs": [
         "container_metadata",
@@ -586,7 +591,7 @@
       "family": "trust_governance",
       "purpose": "Classify sensitive data, minimize processing, apply redaction and retention controls.",
       "required_inputs": [
-        "original_media"
+        "provider_media_content"
       ],
       "optional_inputs": [
         "decoded_video",
@@ -618,7 +623,8 @@
       "family": "specialist",
       "purpose": "Describe measurable visual phenomena and align them with validated experimental records.",
       "required_inputs": [
-        "original_media"
+        "original_media",
+        "measurement_calibration"
       ],
       "optional_inputs": [
         "camera_calibration",

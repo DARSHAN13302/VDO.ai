@@ -1,3 +1,4 @@
+import {buildPerspectivePlan,type PerspectiveFocus} from './perspective-planner.mjs';
 import {
   ai,
   db,
@@ -21,6 +22,7 @@ type ChatBody = {
   mediaWidth?: number;
   mediaHeight?: number;
 };
+type AnalysisPlanBody = { assetId?:string; query?:string; perspectiveFocus?:string; };
 type MediaBody = {
   displayName?: string;
   mimeType?: string;
@@ -352,6 +354,31 @@ export const handler = router({
         return json({ geminiConfigured: names.includes('GEMINI_API_KEY') });
       } catch {
         return json({ geminiConfigured: false });
+      }
+    },
+  ],
+  'POST /api/analysis/plan': [
+    requireAuth(),
+    async ({body,user}) => {
+      const payload=(body??{}) as AnalysisPlanBody;
+      const assetId=typeof payload.assetId==='string'?payload.assetId:'';
+      const query=typeof payload.query==='string'?payload.query.trim():'';
+      const perspectiveFocus=typeof payload.perspectiveFocus==='string'?payload.perspectiveFocus:'automatic';
+      if(!isValidAssetId(assetId)) return error('A valid attached media reference is required.',400);
+      if(!query||query.length>MAX_PROMPT_LENGTH) return error('Enter a question of up to 6,000 characters.',400);
+      const asset=await getOwnedAsset(assetId,user!.userId);
+      if(!asset) return error('Media record not found for this account.',404);
+      if(!asset.providerFileName&&!asset.sourceUrl) return error('The media provider input is not ready for perspective planning.',409);
+      // Evidence comes only from the account-owned provider record, never client assertions.
+      const availableEvidence=['provider_media_content'];
+      if(asset.providerFileName) availableEvidence.push('original_media');
+      if(asset.mimeType.startsWith('video/')) availableEvidence.push('provider_video_content');
+      if(asset.mimeType.startsWith('audio/')) availableEvidence.push('provider_audio_content');
+      try {
+        return json(buildPerspectivePlan({query,availableEvidence,perspectiveFocus:perspectiveFocus as PerspectiveFocus}));
+      } catch(err:unknown) {
+        const detail=err instanceof Error?err.message:'Invalid perspective plan request.';
+        return error(detail.slice(0,260),400);
       }
     },
   ],
