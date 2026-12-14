@@ -1,4 +1,4 @@
-name: VDO.ai frontend and server planner validation
+name: VDO.ai frontend, SDK and perspective planner validation
 
 on:
   push:
