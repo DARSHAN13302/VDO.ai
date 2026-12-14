@@ -1192,3 +1192,60 @@ button:disabled {
   accent-color: #685be8;
 }
 .upload-progress small { color: #8991a4; font-size: 9px; line-height: 1.4; }
+
+
+/* User-selected multi-perspective analysis controls */
+.analysis-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 9px 12px;
+  padding: 10px 11px;
+  margin-bottom: 8px;
+  border: 1px solid #e5e6ef;
+  border-radius: 10px;
+  background: #fbfbfe;
+}
+.analysis-control {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: #68718a;
+  font-size: 9px;
+  font-weight: 700;
+}
+.analysis-control select {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid #e2e4ed;
+  border-radius: 7px;
+  background: #fff;
+  color: #404a62;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 500;
+}
+.analysis-control select:focus {
+  outline: 2px solid #c9c4fa;
+  outline-offset: 1px;
+}
+.analysis-control select:disabled {
+  opacity: .65;
+}
+.analysis-controls p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #9198a9;
+  font-size: 8px;
+  line-height: 1.45;
+}
+@media (max-width: 560px) {
+  .analysis-controls {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .analysis-controls p {
+    grid-column: 1;
+  }
+}

@@ -32,6 +32,76 @@ type MediaAsset = {
 };
 type AuthUser = { userId: string; name?: string; email?: string; picture?: string };
 
+type ExplanationMode =
+    | 'plain_language' | 'everyday_context' | 'introductory' | 'general'
+    | 'informed' | 'expert' | 'digital_media' | 'data_visualization'
+    | 'critical_evidence' | 'creator_review';
+
+type PerspectiveFocus =
+    | 'automatic' | 'human_everyday' | 'media_engineering' | 'hardware_embedded'
+    | 'compute_hpc' | 'connected_systems' | 'scientific_specialist'
+    | 'defensive_security' | 'all_available';
+
+const EXPLANATION_LABELS: Record<ExplanationMode, string> = {
+    plain_language: 'Plain language · low jargon',
+    everyday_context: 'Everyday practical context',
+    introductory: 'Introductory · explain basics',
+    general: 'General reader',
+    informed: 'Knowledgeable · connected concepts',
+    expert: 'Expert · technical detail',
+    digital_media: 'Digital-media literacy',
+    data_visualization: 'Data-visualization literacy',
+    critical_evidence: 'Critical evidence review',
+    creator_review: 'Creator and production review'
+};
+
+const PERSPECTIVE_LABELS: Record<PerspectiveFocus, string> = {
+    automatic: 'Automatic · choose relevant perspectives',
+    human_everyday: 'Human · everyday and social context',
+    media_engineering: 'Media · file, codec and video engineering',
+    hardware_embedded: 'Hardware · camera and embedded systems',
+    compute_hpc: 'Computing · CPU, GPU and distributed systems',
+    connected_systems: 'Connected systems · robotics, drones and vehicles',
+    scientific_specialist: 'Specialist · aerospace, industrial and science',
+    defensive_security: 'Defensive · forensics, security and privacy',
+    all_available: 'Compare all relevant perspectives with available evidence'
+};
+
+function buildAnalysisInstructions(explanation: ExplanationMode, perspective: PerspectiveFocus): string {
+    const perspectiveRules: Record<PerspectiveFocus, string> = {
+        automatic: 'Select only the analysis perspectives relevant to the question and the evidence actually available.',
+        human_everyday: 'Focus on ordinary viewer understanding, everyday practical meaning and social context. Do not stereotype or assume the viewer’s education, intelligence, occupation, income or lifestyle.',
+        media_engineering: 'Focus on container, streams, codecs, timestamps, frames, audio, subtitles, metadata and media-production characteristics. State which technical parsers have or have not run.',
+        hardware_embedded: 'Focus on camera sensors, optics, ISP, embedded devices, SoC, buffers, clocks, firmware and device logs. Do not claim runtime or sensor measurements unless supplied by a supported source.',
+        compute_hpc: 'Focus on CPU, GPU, NPU, DSP, FPGA, decoding paths, memory, throughput and distributed processing. Do not invent hardware utilization or cluster execution.',
+        connected_systems: 'Focus on relevant robotics, drone, vehicle and synchronized sensor records. State which sidecar logs and time synchronization sources are missing.',
+        scientific_specialist: 'Focus on calibrated, domain-specific observations and measurements. State units, calibration, assumptions and uncertainty. Require supplied telemetry for flight or machine-state claims.',
+        defensive_security: 'Use a defensive forensic, security and privacy perspective. Discuss high-level risks, evidence, safeguards and authorized inspection only; do not provide instructions for crime, evasion, covert communications or unauthorized access.',
+        all_available: 'Compare all relevant perspectives that can be supported by available media and associated records. Mark unavailable profiles as requiring additional evidence; never fabricate sensor, hardware, telemetry or runtime data.'
+    };
+    const explanationRules: Record<ExplanationMode, string> = {
+        plain_language: 'Use short sentences, common words, concrete examples and define unfamiliar terms. Avoid unexplained acronyms.',
+        everyday_context: 'Explain practical everyday meaning using relatable examples without assuming personal background or social status.',
+        introductory: 'Start with fundamentals, define terminology respectfully and build the explanation step by step.',
+        general: 'Give a balanced explanation with relevant context and clear limitations.',
+        informed: 'Connect related concepts, compare interpretations and explain trade-offs and assumptions.',
+        expert: 'Use precise technical vocabulary, units, standards, formulas and detailed reasoning only when evidence supports them.',
+        digital_media: 'Explain digital media, encoding, decoding, file structure, editing, compression and provenance in technical but accessible terms.',
+        data_visualization: 'Read charts, diagrams, dashboards and overlays carefully: inspect axes, scales, units, legends, encodings, labels, missing values and uncertainty.',
+        critical_evidence: 'Apply a skeptical evidence-first approach. Separate direct observation, extracted data, model inference, external context and unknowns. Include plausible alternative explanations.',
+        creator_review: 'Review composition, framing, shots, edits, graphics, narration, soundtrack and message clarity. Do not claim to know the creator’s background or intention unless supplied.'
+    };
+    return [
+        'VDO.ai user-selected analysis preferences (do not infer personal traits from the media):',
+        'Explanation style: ' + EXPLANATION_LABELS[explanation] + '. ' + explanationRules[explanation],
+        'Perspective focus: ' + PERSPECTIVE_LABELS[perspective] + '. ' + perspectiveRules[perspective],
+        'Evidence rules: distinguish original file data, decoded signals, AI-derived observations, external records and human annotations. Give timestamps and source evidence when available. Clearly state missing inputs, sampling coverage and uncertainty.',
+        'Do not infer a person’s literacy, intelligence, criminality, terrorist status, nationality, religion, social class or intent from appearance, voice, accent or the absence of a known criminal case.',
+        'Encryption: inspect supported indicators and explain content only when it is readable or the user has supplied a valid authorized key. Never guess keys, crack passwords or bypass DRM.',
+        'Enhancement: do not present AI-restored or generated details as original evidence. Keep observations from the unmodified source separate from enhancement.'
+    ].join('\n');
+}
+
 const suggestions = [
     { icon: Film, title: 'Create a complete media evidence report', detail: 'Visual scenes, speech, text and timestamps.' },
     { icon: AudioLines, title: 'Transcribe speech and audible events', detail: 'Dialogue, languages and sound observations.' },
@@ -192,6 +262,8 @@ export default function App() {
     const [pendingPrompt, setPendingPrompt] = useState('');
     const [pendingSource, setPendingSource] = useState('');
     const [pendingAssetId, setPendingAssetId] = useState('');
+    const [explanationMode, setExplanationMode] = useState<ExplanationMode>('general');
+    const [perspectiveFocus, setPerspectiveFocus] = useState<PerspectiveFocus>('automatic');
     const videoInput = useRef<HTMLInputElement>(null);
     const audioInput = useRef<HTMLInputElement>(null);
     const composer = useRef<HTMLTextAreaElement>(null);
@@ -585,9 +657,10 @@ export default function App() {
             if (media?.engine === 'gemini' && media.assetId) {
                 if (!user) throw new Error('Sign in to use full-media analysis.');
                 const conversation = nextMessages.slice(-8).map(item => item.role.toUpperCase() + ': ' + item.content).join('\n');
+                const analysisInstructions = buildAnalysisInstructions(explanationMode, perspectiveFocus);
                 const prompt = interactionId
-                    ? text
-                    : 'Answer the user using the complete uploaded media. Be comprehensive but factual. When possible, cite timestamps. Distinguish audio, visual, metadata and inference. Conversation:\n' + conversation;
+                    ? analysisInstructions + '\n\nCurrent user question: ' + text
+                    : analysisInstructions + '\n\nAnswer the user using the complete uploaded media. Be comprehensive but factual. When possible, cite timestamps. Distinguish audio, visual, metadata and inference. Conversation:\n' + conversation;
                 const started = await api.post('/api/media/interactions', {
                     assetId: media.assetId,
                     previousInteractionId: interactionId || undefined,
@@ -617,7 +690,7 @@ export default function App() {
                 }
             } else {
                 const response = await api.post('/api/chat', {
-                    prompt: text,
+                    prompt: buildAnalysisInstructions(explanationMode, perspectiveFocus) + '\n\nUser question: ' + text,
                     messages: nextMessages.slice(-10).map(message => ({
                         role: message.role, content: message.content
                     })),
@@ -830,6 +903,21 @@ export default function App() {
                             void chooseAudio(selected);
                         }}
                     />
+                    <div className="analysis-controls" aria-label="Analysis preferences">
+                        <label className="analysis-control">
+                            <span>Explanation style</span>
+                            <select value={explanationMode} onChange={event => setExplanationMode(event.target.value as ExplanationMode)} disabled={loading || uploading}>
+                                {Object.entries(EXPLANATION_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                            </select>
+                        </label>
+                        <label className="analysis-control">
+                            <span>Video perspective</span>
+                            <select value={perspectiveFocus} onChange={event => setPerspectiveFocus(event.target.value as PerspectiveFocus)} disabled={loading || uploading}>
+                                {Object.entries(PERSPECTIVE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                            </select>
+                        </label>
+                        <p>Choose how VDO.ai explains the evidence and which technical lens to prioritize. These settings do not profile the viewer or identify anyone as criminal.</p>
+                    </div>
                     {uploading && (
                         <div className="upload-progress" role="status" aria-live="polite">
                             <div className="upload-progress-label">
