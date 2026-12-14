@@ -220,7 +220,7 @@ async function readForensicsWorkerConfig(): Promise<ForensicsWorkerConfig | null
       || workerUrl.search || workerUrl.hash || !workerUrl.hostname) return null;
     if (callbackBase.protocol !== 'https:' || callbackBase.username || callbackBase.password
       || callbackBase.search || callbackBase.hash
-      || !callbackBase.hostname.toLowerCase().endsWith('appdeploy.ai')) return null;
+      || !(callbackBase.hostname.toLowerCase() === 'appdeploy.ai' || callbackBase.hostname.toLowerCase().endsWith('.appdeploy.ai'))) return null;
     if (sharedSecret.trim().length < 32) return null;
     return {
       workerUrl: workerUrl.origin + workerUrl.pathname.replace(/\/+$/, ''),
@@ -353,7 +353,9 @@ async function createGeminiInteraction(key: string, payload: MediaBody, userId: 
   const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : '';
   if (!prompt || prompt.length > MAX_PROMPT_LENGTH) throw new Error('Enter a question of up to 6,000 characters.');
 
-  const input: Array<Record<string, unknown>> = [];\n  const technicalContext = buildForensicsContext(asset);\n  const promptWithTechnicalContext = prompt + '\\n\\n' + technicalContext;
+  const input: Array<Record<string, unknown>> = [];
+  const technicalContext = buildForensicsContext(asset);
+  const promptWithTechnicalContext = prompt + '\n\n' + technicalContext;
   let sourceLabel = '';
 
   if (payload.previousInteractionId) {
@@ -362,7 +364,7 @@ async function createGeminiInteraction(key: string, payload: MediaBody, userId: 
     }
     input.push({
       type: 'text',
-      text: 'Continue the same media conversation using the previously supplied video/audio context. Cite timestamps when the evidence supports them, distinguish observation from inference, and state uncertainty instead of inventing details. Do not claim file-level forensic checks that this application has not run. User request: ' + promptWithTechnicalContext,
+      text: 'Continue the same media conversation using the previously supplied video/audio context. Cite timestamps when the evidence supports them, distinguish observation from inference, and state uncertainty instead of inventing details. Use the verified technical inventory when present and distinguish it from AI observations. User request: ' + promptWithTechnicalContext,
     });
     sourceLabel = asset.originalName || 'Media conversation';
   } else if (asset.providerFileName) {
@@ -1136,6 +1138,16 @@ export const handler = router({
       if (!asset || asset.ownerId !== job.ownerId || asset.status === 'deleted' || asset.forensicsJobId !== jobId) {
         return error('The source asset is no longer available.', 404);
       }
+      if (job.status === 'completed' && asset.forensicsStatus === 'completed') {
+        const previousSourceSha = typeof job.reportSummary?.sha256 === 'string' ? job.reportSummary.sha256 : '';
+        if (payload.status === 'completed' && payload.sourceSha256 === previousSourceSha) {
+          return json({ stored: true, status: 'completed', reportSha256: job.reportSha256, duplicate: true });
+        }
+        return error('This job already has a completed report with a different result.', 409);
+      }
+      if (job.status === 'failed' && payload.status === 'failed') {
+        return json({ stored: true, status: 'failed', duplicate: true });
+      }
       if (payload.status === 'failed') {
         const errorCode = typeof payload.errorCode === 'string' && /^[a-z0-9_]{1,80}$/.test(payload.errorCode)
           ? payload.errorCode : 'media_inspection_failed';
@@ -1208,19 +1220,27 @@ export const handler = router({
         verifiedChunkCount: job.chunkCount,
         completedAt,
       };
+      const completedAt = new Date().toISOString();
       const events = [
         ...(job.chainOfCustodyEvents || []),
         { event: 'worker_acquired_and_verified_source', at: typeof acquisition.downloaded_at === 'string' ? acquisition.downloaded_at : completedAt, sourceSha256: reportSha },
         { event: 'ffprobe_report_validated_and_stored', at: completedAt, reportSha256, reportBytes },
       ];
-      const paths = Array.from({ length: job.chunkCount }, (_, index) => forensicsChunkPath(job.sourceStoragePrefix, index));
-      let cleanupOk = false;
-      try {
-        const deleted = await storage.delete(paths);
-        cleanupOk = deleted.length === paths.length && deleted.every(Boolean);
-      } catch {
-        cleanupOk = false;
-      }
+      const summary: Record<string, unknown> = {
+        sizeBytes: job.totalBytes,
+        sha256: reportSha,
+        containerFormat: typeof summaryData.container_format_names === 'string' ? summaryData.container_format_names : null,
+        durationSeconds: summaryData.duration_seconds ?? null,
+        streamCounts: counts,
+        chapterCount: Array.isArray(report.chapters) ? report.chapters.length : 0,
+        programCount: Array.isArray(report.programs) ? report.programs.length : 0,
+        ffprobeVersion: typeof tool.version === 'string' ? tool.version : 'unknown',
+        reportSha256,
+        reportBytes,
+        inspectionStable: true,
+        verifiedChunkCount: job.chunkCount,
+        completedAt,
+      };
       const jobPatch: Record<string, unknown> = {
         status: 'completed',
         stage: 'completed',
@@ -1230,13 +1250,9 @@ export const handler = router({
         reportBytes,
         reportSummary: summary,
         chainOfCustodyEvents: events,
-        sourceCleanupStatus: cleanupOk ? 'completed' : 'pending',
+        sourceCleanupStatus: 'pending',
         updatedAt: completedAt,
       };
-      if (cleanupOk) {
-        jobPatch.sourceStoragePrefix = undefined;
-        jobPatch.chunkSha256 = undefined;
-      }
       const assetPatch: Record<string, unknown> = {
         forensicsStatus: 'completed',
         forensicsReportPath: reportPath,
@@ -1249,21 +1265,66 @@ export const handler = router({
         },
         updatedAt: completedAt,
       };
-      if (cleanupOk) {
-        assetPatch.sourceStoragePrefix = undefined;
-        assetPatch.sourceStoredOffset = undefined;
-        assetPatch.sourceChunkCount = undefined;
-        assetPatch.sourceChunkHashes = undefined;
+      try {
+        const updateJob = db.tx.update('media_usage', [{
+          id: jobId,
+          record: jobPatch,
+          if: { ownerId: job.ownerId, assetId: job.assetId },
+        }], { patch: true });
+        const updateAsset = db.tx.update('media_usage', [{
+          id: job.assetId,
+          record: assetPatch,
+          if: { ownerId: job.ownerId, forensicsJobId: jobId },
+        }], { patch: true });
+        await db.transact([updateJob, updateAsset]);
+      } catch {
+        return error('The validated report was stored but its job and asset records could not be committed together.', 503);
       }
-      const [jobUpdated] = await db.tx.update('media_usage', [{
-        id: jobId, record: jobPatch, if: { ownerId: job.ownerId, assetId: job.assetId },
-      }], { patch: true });
-      if (!jobUpdated) return error('The validated report was stored but its job record could not be finalized.', 503);
-      const [assetUpdated] = await db.tx.update('media_usage', [{
-        id: job.assetId, record: assetPatch, if: { ownerId: job.ownerId, forensicsJobId: jobId },
-      }], { patch: true });
-      if (!assetUpdated) return error('The validated report was stored but the asset index could not be updated.', 503);
-      return json({ stored: true, status: 'completed', reportSha256 });
+
+      // Keep source chunks until the verified report is indexed on both owner-scoped records.
+      const paths = Array.from({ length: job.chunkCount }, (_, index) => forensicsChunkPath(job.sourceStoragePrefix || '', index));
+      let cleanupOk = false;
+      try {
+        const deleted = await storage.delete(paths);
+        cleanupOk = deleted.length === paths.length && deleted.every(Boolean);
+      } catch {
+        cleanupOk = false;
+      }
+      if (cleanupOk) {
+        const cleanedAt = new Date().toISOString();
+        const cleanJob = db.tx.update('media_usage', [{
+          id: jobId,
+          record: {
+            sourceStoragePrefix: undefined,
+            chunkSha256: undefined,
+            sourceCleanupStatus: 'completed',
+            updatedAt: cleanedAt,
+          },
+          if: { ownerId: job.ownerId, assetId: job.assetId, status: 'completed' },
+        }], { patch: true });
+        const cleanAsset = db.tx.update('media_usage', [{
+          id: job.assetId,
+          record: {
+            sourceStoragePrefix: undefined,
+            sourceStoredOffset: undefined,
+            sourceChunkCount: undefined,
+            sourceChunkHashes: undefined,
+            updatedAt: cleanedAt,
+          },
+          if: { ownerId: job.ownerId, forensicsJobId: jobId, forensicsStatus: 'completed' },
+        }], { patch: true });
+        try {
+          await db.transact([cleanJob, cleanAsset]);
+        } catch {
+          // Report remains complete; residual staging objects are deleted on user-requested media deletion.
+        }
+      }
+      return json({
+        stored: true,
+        status: 'completed',
+        reportSha256,
+        sourceCleanupStatus: cleanupOk ? 'completed' : 'pending',
+      });
     },
   ],
   'POST /api/media/interactions': [
