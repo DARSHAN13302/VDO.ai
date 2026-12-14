@@ -14,6 +14,7 @@ VDO.ai is an AI-assisted video and audio intelligence workspace. The product dir
 - Limited browser fallback: up to five sampled video frames or a small audio preview. This is not continuous video understanding.
 - Conversation export and installable PWA behavior.
 - Evidence-aware prompts that distinguish visual observations, audible evidence, metadata and inference.
+- Authenticated server-side perspective routing for full-media questions, using account-owned media references and a synchronized 18-profile catalog. It returns an advisory plan only; specialist analyzers are not yet executed.
 
 ## Current release limits
 
@@ -71,7 +72,7 @@ See [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and
 
 ## Multi-perspective agent design
 
-See [the architecture](docs/PERSPECTIVE_AGENT_ARCHITECTURE.md) and [perspective registry](workers/perspective_engine/registry.json). The starter planner checks which perspectives are relevant and which evidence prerequisites are missing; it does not yet execute specialist analyzers.
+See [the architecture](docs/PERSPECTIVE_AGENT_ARCHITECTURE.md) and [perspective registry](workers/perspective_engine/registry.json). The authenticated `/api/analysis/plan` endpoint applies the 18-profile selection rules to account-owned full-media records. It reports missing prerequisites and explicitly marks execution as `plan_only_not_executed`. Its server-side catalog is parity-tested against `workers/perspective_engine/registry.json`. It does not yet run FFprobe, specialist models, hardware probes, telemetry connectors or the separate Python worker.
 
 ## Human explanation and bounded security-review modes
 

@@ -1,0 +1,43 @@
+name: VDO.ai frontend and server planner validation
+
+on:
+  push:
+    paths:
+      - "src/**"
+      - "backend/**"
+      - "workers/perspective_engine/**"
+      - "package.json"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - ".github/workflows/backend-frontend-validation.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "backend/**"
+      - "workers/perspective_engine/**"
+      - "package.json"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - ".github/workflows/backend-frontend-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-and-server-planner:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Type-check frontend
+        run: npx tsc --noEmit
+      - name: Build frontend
+        run: npm run build
+      - name: Test server-side perspective planner
+        run: node --test backend/perspective-planner.test.mjs

@@ -78,7 +78,7 @@ def build_plan(query: str, available_evidence: Iterable[str],
         planned.append({
             "perspective_id": pid, "name": p["name"], "family": p["family"],
             "purpose": p["purpose"],
-            "status": "needs_additional_evidence" if missing else "minimum_evidence_available",
+            "status": "needs_additional_evidence" if missing else "inputs_available_not_executed",
             "required_inputs": req,
             "available_required_inputs": [x for x in req if x in available],
             "missing_required_inputs": missing,
@@ -95,6 +95,6 @@ def build_plan(query: str, available_evidence: Iterable[str],
         "important_note": (
             "Planning only: no decoder, AI model, hardware probe or external connector ran. "
             "Missing evidence must remain unknown, not be inferred as absent or zero. "
-            "Minimum evidence availability does not prove an analyzer is implemented."
+            "Available prerequisites do not prove an analyzer is implemented; selected profiles are not executed by this planner."
         ),
     }

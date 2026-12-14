@@ -25,6 +25,14 @@ class PerspectivePlannerTests(unittest.TestCase):
         profile = next(x for x in p["profiles"] if x["perspective_id"] == "aerospace_launch")
         self.assertEqual(profile["status"], "needs_additional_evidence")
 
+    def test_forensics_requires_hash_inventory_and_chain_of_custody(self):
+        p = build_plan("Review forensic provenance", ["original_media"], perspective_ids=["forensics_integrity"])
+        profile = p["profiles"][0]
+        self.assertEqual(profile["status"], "needs_additional_evidence")
+        self.assertIn("sha256_manifest", profile["missing_required_inputs"])
+        self.assertIn("chain_of_custody_record", profile["missing_required_inputs"])
+        self.assertIn("container_stream_inventory", profile["missing_required_inputs"])
+
     def test_unknown_profile_rejected(self):
         with self.assertRaises(ValueError):
             build_plan("analyze", ["original_media"], perspective_ids=["imaginary_profile"])

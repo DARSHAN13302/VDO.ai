@@ -1249,3 +1249,39 @@ button:disabled {
     grid-column: 1;
   }
 }
+
+
+/* Server-generated perspective routing summary */
+.analysis-plan-summary {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid #e4e7f0;
+  border-radius: 7px;
+  background: #fff;
+}
+.analysis-plan-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.analysis-plan-heading strong {
+  color: #525c78;
+  font-size: 9px;
+}
+.analysis-plan-heading span,
+.analysis-plan-summary small {
+  color: #8991a4;
+  font-size: 8px;
+  line-height: 1.45;
+}
+.analysis-plan-summary p {
+  margin: 0;
+  color: #626d85;
+  font-size: 8px;
+  line-height: 1.45;
+}

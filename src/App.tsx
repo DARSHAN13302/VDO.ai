@@ -31,6 +31,12 @@ type MediaAsset = {
     engine: 'gemini' | 'sampled';
 };
 type AuthUser = { userId: string; name?: string; email?: string; picture?: string };
+type PerspectivePlanSummary = {
+    selectedCount:number;
+    previewNames:string[];
+    missingEvidence:string[];
+    plannerAvailable:boolean;
+};
 
 type ExplanationMode =
     | 'plain_language' | 'everyday_context' | 'introductory' | 'general'
@@ -264,10 +270,15 @@ export default function App() {
     const [pendingAssetId, setPendingAssetId] = useState('');
     const [explanationMode, setExplanationMode] = useState<ExplanationMode>('general');
     const [perspectiveFocus, setPerspectiveFocus] = useState<PerspectiveFocus>('automatic');
+    const [perspectivePlan, setPerspectivePlan] = useState<PerspectivePlanSummary | null>(null);
     const videoInput = useRef<HTMLInputElement>(null);
     const audioInput = useRef<HTMLInputElement>(null);
     const composer = useRef<HTMLTextAreaElement>(null);
     const bottomRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        setPerspectivePlan(null);
+    }, [media?.assetId, media?.name, media?.engine]);
 
     useEffect(() => {
         let alive = true;
@@ -658,9 +669,46 @@ export default function App() {
                 if (!user) throw new Error('Sign in to use full-media analysis.');
                 const conversation = nextMessages.slice(-8).map(item => item.role.toUpperCase() + ': ' + item.content).join('\n');
                 const analysisInstructions = buildAnalysisInstructions(explanationMode, perspectiveFocus);
+                let planGuidance = 'The server-side perspective planner was unavailable. Continue with evidence-grounded analysis and do not claim specialist tools ran.';
+                try {
+                    const planResponse = await api.post('/api/analysis/plan', {
+                        assetId: media.assetId,
+                        query: text,
+                        perspectiveFocus
+                    });
+                    const planData = planResponse.data as {
+                        execution_status?: string;
+                        profiles?: Array<{name?:string;missing_required_inputs?:string[]}>;
+                    };
+                    const profiles = Array.isArray(planData.profiles) ? planData.profiles : [];
+                    const names = profiles.map(profile => profile.name)
+                        .filter((name): name is string => typeof name === 'string');
+                    const missingEvidence = [...new Set(profiles.flatMap(profile =>
+                        Array.isArray(profile.missing_required_inputs)
+                            ? profile.missing_required_inputs.filter((item): item is string => typeof item === 'string')
+                            : []
+                    ))];
+                    setPerspectivePlan({
+                        selectedCount:profiles.length,
+                        previewNames:names.slice(0,3),
+                        missingEvidence,
+                        plannerAvailable:true
+                    });
+                    const selectedText = names.slice(0,8).join(', ') +
+                        (names.length > 8 ? ', and ' + (names.length-8) + ' more' : '');
+                    planGuidance = [
+                        'Server-generated perspective routing plan: ' + (planData.execution_status || 'plan_only_not_executed') + '.',
+                        'Selected perspectives: ' + (selectedText || 'none returned') + '.',
+                        'Prerequisites not available in this session: ' + (missingEvidence.slice(0,8).join(', ') || 'none reported') + '.',
+                        'This is routing guidance only. No specialist analyzer, parser, hardware probe or external connector ran. Never claim results from an unexecuted capability.'
+                    ].join('\n');
+                } catch {
+                    setPerspectivePlan({selectedCount:0,previewNames:[],missingEvidence:[],plannerAvailable:false});
+                }
+                const instructionsWithPlan = analysisInstructions + '\n\n' + planGuidance;
                 const prompt = interactionId
-                    ? analysisInstructions + '\n\nCurrent user question: ' + text
-                    : analysisInstructions + '\n\nAnswer the user using the complete uploaded media. Be comprehensive but factual. When possible, cite timestamps. Distinguish audio, visual, metadata and inference. Conversation:\n' + conversation;
+                    ? instructionsWithPlan + '\n\nCurrent user question: ' + text
+                    : instructionsWithPlan + '\n\nAnswer the user using the complete uploaded media. Be comprehensive but factual. When possible, cite timestamps. Distinguish audio, visual, metadata and inference. Conversation:\n' + conversation;
                 const started = await api.post('/api/media/interactions', {
                     assetId: media.assetId,
                     previousInteractionId: interactionId || undefined,
@@ -917,6 +965,20 @@ export default function App() {
                             </select>
                         </label>
                         <p>Choose how VDO.ai explains the evidence and which technical lens to prioritize. These settings do not profile the viewer or identify anyone as criminal.</p>
+                        {perspectivePlan && (
+                            <div className="analysis-plan-summary" role="status" aria-live="polite">
+                                <div className="analysis-plan-heading">
+                                    <strong>{perspectivePlan.plannerAvailable ? perspectivePlan.selectedCount + ' perspectives routed' : 'Perspective planner unavailable'}</strong>
+                                    <span>{perspectivePlan.plannerAvailable ? 'Plan only · no specialist analyzers executed' : 'Media analysis can continue with prompt preferences'}</span>
+                                </div>
+                                {perspectivePlan.plannerAvailable && perspectivePlan.previewNames.length > 0 && (
+                                    <p>Selected: {perspectivePlan.previewNames.join(' · ')}{perspectivePlan.selectedCount > perspectivePlan.previewNames.length ? ' · +' + (perspectivePlan.selectedCount - perspectivePlan.previewNames.length) + ' more' : ''}</p>
+                                )}
+                                {perspectivePlan.plannerAvailable && perspectivePlan.missingEvidence.length > 0 && (
+                                    <small>Additional evidence not attached: {perspectivePlan.missingEvidence.slice(0,4).join(', ')}{perspectivePlan.missingEvidence.length > 4 ? ' · +' + (perspectivePlan.missingEvidence.length - 4) + ' more' : ''}</small>
+                                )}
+                            </div>
+                        )}
                     </div>
                     {uploading && (
                         <div className="upload-progress" role="status" aria-live="polite">
