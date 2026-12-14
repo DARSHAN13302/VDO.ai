@@ -2,13 +2,13 @@
 
 ## Current state
 
-The deployed application provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. It does not yet contain a deterministic forensic parser or a worker fleet.
+The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. The repository now includes an asynchronous FFprobe service and AppDeploy-side job/report integration, but these source changes have not been deployed and the worker is not yet hosted or configured. It is a single-service queue, not a horizontally scaled worker fleet.
 
 ## Release gates
 
 ### Intake and integrity
 - Sniff real file signatures and flag MIME/extension mismatch.
-- Compute SHA-256 while streaming and verify the stored object.
+- The repository implementation hashes each 3 MiB upload part and verifies each part and the assembled source in the separate worker. A production deployment still needs the worker secrets, persistent storage and operational checks.
 - Preserve immutable originals; store all transformations as derived artifacts.
 - Quarantine suspicious files and enforce per-file/account/tenant/global quotas.
 - Implement user-controlled retention and verifiable deletion.
@@ -22,11 +22,11 @@ The deployed application provides a React/Vite chat UI, authenticated account-bo
 
 ### >5 GB processing
 - Configure dedicated object storage and direct resumable/multipart upload with short-lived scoped access.
-- Add durable queue and separate worker service; do not decode/transcode multigigabyte files in a short serverless handler.
+- Host the repository's FastAPI/FFprobe worker service with persistent storage, secure secrets, health monitoring and bounded resources; do not decode/transcode multigigabyte files in a short serverless handler.
 - Segment by timestamps or safe stream-copy boundaries; preserve source offsets and record each transformation.
 - Keep every AI-provider segment below the provider per-input cap. Gemini Cloud Storage video inputs are currently capped below 2 GiB per file.
 - Analyse segments independently, persist checkpoints and partial results, retry only failed work, then merge with stable global timestamps and overlap de-duplication.
-- Add cancellation, retention cleanup, quotas, billing alerts and load tests.
+- Add automatic retry policies for callback failures, retention cleanup scheduling, quotas, billing alerts, cross-account negative tests and load tests.
 
 ### Audio, visuals and text
 - Add ASR with timestamps, language detection and confidence.

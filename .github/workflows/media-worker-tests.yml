@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - "workers/media_forensics/**"
+      - "workers/media_forensics_service/**"
       - "workers/perspective_engine/**"
       - ".github/workflows/media-worker-tests.yml"
 

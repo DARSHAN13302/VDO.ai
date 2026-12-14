@@ -20,7 +20,7 @@ VDO.ai is an AI-assisted video and audio intelligence workspace. The product dir
 
 - Full-media upload cap: **1.5 GiB per file**. The limit has intentionally not been raised.
 - Google Cloud Gemini video documentation currently restricts a Cloud Storage media input to just under 2 GiB per file. A source above 5 GB therefore requires object storage, segmentation and multiple analysis jobs.
-- The hosted release does not yet run FFprobe/MediaInfo/ExifTool against original uploads or integrate the local FFprobe starter worker. It does not yet compute a cloud-verified evidence manifest, validate C2PA signatures, perform steganography analysis, carve arbitrary embedded payloads or inspect/decrypt DRM-protected tracks.
+- The currently hosted AppDeploy snapshot still does not run FFprobe. The repository now contains an asynchronous FFprobe worker and AppDeploy job/report integration, but these changes are not live until the separate worker is hosted, the three worker secrets are configured and the AppDeploy app is redeployed. C2PA signature validation, steganography analysis, arbitrary payload carving and DRM decryption are not implemented.
 - Gemini video sampling is not a forensic frame-by-frame decode. Normal video sampling is approximately one frame per second and audio processing is low bitrate mono; rapid motion and subtle sound can be missed.
 - Encrypted media cannot be made semantically readable without a valid authorized key or a lawful clear copy. VDO.ai will not bypass DRM or guess keys.
 - No independent security audit, penetration test, load test or certification has been completed.
@@ -45,6 +45,22 @@ See [docs/ANALYSIS_PIPELINE.md](docs/ANALYSIS_PIPELINE.md) and [docs/TECHNICAL_R
 - Backend: AppDeploy serverless HTTP router and authenticated handlers.
 - Current AI provider: Gemini. The API key is stored only in encrypted AppDeploy backend secret `GEMINI_API_KEY`.
 - Existing `media_usage` records persist quotas and account-bound media metadata. The browser sends ordered 3 MiB chunks to authenticated VDO.ai endpoints; the backend forwards them to Gemini. The browser never receives the API key or temporary Gemini upload URL.
+
+## Repository implementation: asynchronous FFprobe integration
+
+The repository now includes a separate service in [workers/media_forensics_service](workers/media_forensics_service). It exposes an authenticated asynchronous job API, persists its queue in SQLite, fetches original chunks from the authenticated AppDeploy source gateway, verifies each chunk and the full-file SHA-256, then runs the existing FFprobe inventory CLI against a disk-backed file. It sends a validated JSON report to an authenticated AppDeploy callback.
+
+The AppDeploy backend source adds conditional original-byte staging during new upload sessions, job start/status routes, owner-scoped internal source/report callbacks, private JSON report storage and planner evidence updates. The frontend source includes a job panel with progress and a report link.
+
+**This is repository code, not yet a live end-to-end deployment.** Before this feature works in the hosted app, deploy the container service with persistent storage and configure these AppDeploy backend secrets:
+
+- `MEDIA_WORKER_URL`: the worker's HTTPS base URL.
+- `MEDIA_WORKER_SHARED_SECRET`: a high-entropy secret of at least 32 characters, identical in the worker environment and AppDeploy secret store.
+- `MEDIA_WORKER_CALLBACK_BASE_URL`: the HTTPS AppDeploy API base path, for example `https://api-v2.appdeploy.ai/app/vidscope-ai-al7ecb`.
+
+Only upload sessions created while all three secrets are configured stage the original bytes. Files uploaded earlier must be uploaded again after setup. Staged chunks use 3 MiB parts and are removed after a validated report is stored; report JSON stays in private AppDeploy storage and is exposed through a short-lived signed link to the owning account. User-requested media deletion removes the report and any remaining staged chunks.
+
+The worker supports the existing **1.5 GiB** file limit; it is not a TB-scale or distributed worker fleet. Run one worker process per container with a persistent volume. The event log is application-maintained and not a certified chain of custody. SHA-256 proves byte consistency, not that the recording is authentic. See the [worker deployment and security guide](workers/media_forensics_service/README.md).
 
 ## Local deterministic inventory starter
 
