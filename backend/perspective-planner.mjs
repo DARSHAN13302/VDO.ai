@@ -632,6 +632,12 @@ const FOCUS={
  defensive_security:["forensics_integrity","privacy_compliance"]
 };
 const VALID=new Set(["automatic","all_available",...Object.keys(FOCUS)]);
+function matchesIntent(query,keyword){
+ const escaped=keyword.toLocaleLowerCase().replace(/[.*+?^${}()|[\]\\]/g,"\\const VALID=new Set(["automatic","all_available",...Object.keys(FOCUS)]);
+");
+ const pattern=new RegExp("(^|[^a-z0-9])"+escaped+"($|[^a-z0-9])");
+ return pattern.test(query);
+}
 function normalizeEvidence(values){
  if(!Array.isArray(values)||values.length>64) throw new TypeError("availableEvidence must contain at most 64 entries.");
  const set=new Set();
@@ -651,7 +657,7 @@ export function buildPerspectivePlan({query,availableEvidence=[],perspectiveFocu
  else if(perspectiveFocus!=="automatic"){ids=FOCUS[perspectiveFocus];reason="user_selected_perspective_family";}
  else{
   const q=query.toLocaleLowerCase();ids=[...BASELINE];
-  for(const p of PROFILES) if(p.intent_keywords.some(k=>q.includes(k.toLocaleLowerCase()))&&!ids.includes(p.id)) ids.push(p.id);
+  for(const p of PROFILES) if(p.intent_keywords.some(k=>matchesIntent(q,k))&&!ids.includes(p.id)) ids.push(p.id);
   reason="automatic_intent_routing";
  }
  const profiles=ids.map(id=>{

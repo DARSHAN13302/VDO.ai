@@ -31,3 +31,13 @@ test("invalid query and evidence are rejected",()=>{
  assert.throws(()=>buildPerspectivePlan({query:" "}),/query must/);
  assert.throws(()=>buildPerspectivePlan({query:"x",availableEvidence:[" "]}),/Evidence identifiers/);
 });
+
+test("automatic routing does not match short keywords inside unrelated words",()=>{
+ const p=buildPerspectivePlan({
+  query:"Estimate the cost of cross-border video processing",
+  availableEvidence:["original_media","container_stream_inventory","sha256_manifest","chain_of_custody_record","provider_media_content","provider_video_content"]
+ });
+ const ids=new Set(p.profiles.map(x=>x.perspective_id));
+ assert.equal(ids.has("os_media_stack"),false);
+ assert.equal(ids.has("robotics_autonomy"),false);
+});

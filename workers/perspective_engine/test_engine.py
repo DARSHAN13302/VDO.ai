@@ -33,6 +33,16 @@ class PerspectivePlannerTests(unittest.TestCase):
         self.assertIn("chain_of_custody_record", profile["missing_required_inputs"])
         self.assertIn("container_stream_inventory", profile["missing_required_inputs"])
 
+    def test_short_keywords_do_not_match_inside_unrelated_words(self):
+        p = build_plan(
+            "Estimate the cost of cross-border video processing",
+            ["original_media", "container_stream_inventory", "sha256_manifest",
+             "chain_of_custody_record", "provider_media_content", "provider_video_content"],
+        )
+        ids = {x["perspective_id"] for x in p["profiles"]}
+        self.assertNotIn("os_media_stack", ids)
+        self.assertNotIn("robotics_autonomy", ids)
+
     def test_unknown_profile_rejected(self):
         with self.assertRaises(ValueError):
             build_plan("analyze", ["original_media"], perspective_ids=["imaginary_profile"])

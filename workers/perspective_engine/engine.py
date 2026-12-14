@@ -1,6 +1,7 @@
 """Evidence-aware multi-perspective planner. This plans work; it does not run analyzers."""
 from __future__ import annotations
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -31,6 +32,12 @@ def _values(values: Iterable[str] | None) -> set[str]:
             raise ValueError("Evidence types must be non-empty strings.")
         result.add(value.strip().lower())
     return result
+
+def _matches_intent(query: str, keyword: str) -> bool:
+    """Match a keyword as a token/phrase, not as an arbitrary substring."""
+    pattern = r"(?<![a-z0-9])" + re.escape(keyword.casefold()) + r"(?![a-z0-9])"
+    return re.search(pattern, query.casefold()) is not None
+
 
 def build_plan(query: str, available_evidence: Iterable[str],
                perspective_ids: Iterable[str] | None = None, mode: str = "auto",
@@ -65,7 +72,7 @@ def build_plan(query: str, available_evidence: Iterable[str],
         q = query.casefold()
         selected = list(BASELINE)
         for p in profiles:
-            if any(k.casefold() in q for k in p.get("intent_keywords", [])):
+            if any(_matches_intent(q, k) for k in p.get("intent_keywords", [])):
                 if p["id"] not in selected:
                     selected.append(p["id"])
         reason = "automatic_intent_routing"
