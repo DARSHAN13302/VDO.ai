@@ -345,6 +345,27 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(store.request_cancel(JOB_ID), "cancelled")
         self.assertEqual(store.get(JOB_ID)["status"], "cancelled")
 
+    def test_cancel_rejects_path_like_persisted_job_identifier(self):
+        store = JobStore(self.data_dir)
+        reports_dir = self.data_dir / "reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        outside_report = self.data_dir.parent / (self.data_dir.name + "-outside.json")
+        outside_report.write_text("keep-this-file", encoding="utf-8")
+        malicious_job_id = "../../" + outside_report.stem
+        now = "2026-12-15T00:00:00+00:00"
+        with store._connect() as db:
+            db.execute(
+                """INSERT INTO jobs
+                (job_id,asset_id,payload_json,status,stage,progress_bytes,total_bytes,
+                 attempts,cancel_requested,error_code,created_at,updated_at)
+                VALUES (?,?,?,'callback_failed','callback_failed',0,1,0,0,NULL,?,?)""",
+                (malicious_job_id, ASSET_ID, "{}", now, now),
+            )
+
+        self.assertIsNone(store.request_cancel(malicious_job_id))
+        self.assertTrue(outside_report.is_file())
+        self.assertEqual(outside_report.read_text(encoding="utf-8"), "keep-this-file")
+
     def test_cancel_during_inspection_stops_job_without_publishing_a_report(self):
         callbacks = []
 
