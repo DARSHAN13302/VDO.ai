@@ -390,6 +390,8 @@ class ForensicsRunner:
     def _callback(self, client: httpx.Client, payload: dict[str, Any], body: dict[str, Any]) -> None:
         last_error: Exception | None = None
         for attempt in range(self.settings.callback_attempts):
+            if self.store.is_cancelled(payload["job_id"]):
+                raise MediaInspectionCancelled("Media inspection was cancelled.")
             try:
                 response = client.post(payload["result_callback_url"], json=body,
                     headers={"Authorization": "Bearer " + self.settings.shared_secret})
@@ -593,8 +595,13 @@ class ForensicsRunner:
                 })
             self.store.update(payload["job_id"], status="failed", stage="failed", error_code=error_code)
         except Exception:
-            self.store.update(payload["job_id"], status="callback_failed",
-                              stage="callback_failed", error_code=error_code)
+            if self.store.is_cancelled(payload["job_id"]):
+                self.store.update(
+                    payload["job_id"], status="cancelled", stage="cancelled", clear_error=True,
+                )
+            else:
+                self.store.update(payload["job_id"], status="callback_failed",
+                                  stage="callback_failed", error_code=error_code)
 
 
 def _worker_loop(stop: threading.Event, store: JobStore, runner: ForensicsRunner,
