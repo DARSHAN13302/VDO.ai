@@ -797,7 +797,8 @@ export const handler = router({
         const safeName = originalName.replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 90) || 'media';
         const providerDisplayName = 'vdoai-' + assetId.slice(6) + '-' + safeName;
         const sourceStoragePrefix = forensicsConfig ? 'vdoai-media-originals/' + assetId : undefined;
-        const [stored] = await db.tx.add('media_usage', [{
+        const createdAt = new Date().toISOString();
+        const assetAdd = db.tx.add('media_usage', [{
           id: assetId,
           assetId,
           type: 'media_asset',
@@ -814,9 +815,31 @@ export const handler = router({
             sourceChunkCount: 0,
             sourceChunkHashes: [],
           } : {}),
-          createdAt: new Date().toISOString(),
+          createdAt,
         }]);
-        if (!stored) return error('Could not reserve a private media record. Please retry.', 503);
+        if (sourceStoragePrefix) {
+          const retentionAdd = db.tx.add(FORENSICS_RETENTION_TABLE, [{
+            id: assetId,
+            type: 'forensics_retention_item',
+            assetId,
+            ownerId: user!.userId,
+            sourceStoragePrefix,
+            createdAt,
+            expiresAt: new Date(Date.now() + FORENSICS_SOURCE_RETENTION_DAYS * 86400000).toISOString(),
+            attempts: 0,
+          }]);
+          try {
+            const [assetIds, retentionIds] = await db.transact([assetAdd, retentionAdd]);
+            if (!assetIds[0] || !retentionIds[0]) {
+              return error('Could not reserve the media record and its automatic source-retention entry.', 503);
+            }
+          } catch {
+            return error('Could not securely register this upload for automatic source cleanup. Please retry.', 503);
+          }
+        } else {
+          const [stored] = await assetAdd;
+          if (!stored) return error('Could not reserve a private media record. Please retry.', 503);
+        }
 
         const response = await fetchTimed(
           'https://generativelanguage.googleapis.com/upload/v1beta/files',
@@ -967,11 +990,31 @@ export const handler = router({
           ownerId: user!.userId, type: 'media_asset', status: 'uploading', uploadOffset: currentOffset,
         };
         if (stageOriginal) condition.sourceStoredOffset = offset;
-        const [updated] = await db.tx.update('media_usage', [{
+        const assetUpdate = db.tx.update('media_usage', [{
           id: assetId, record, if: condition,
         }], { patch: true });
-        if (!updated) {
-          return error('The upload state changed while saving progress. Refresh and retry from the last confirmed chunk.', 409);
+        if (stageOriginal && finalChunk) {
+          const retentionUpdate = db.tx.update(FORENSICS_RETENTION_TABLE, [{
+            id: assetId,
+            record: {
+              sourceUploadCompletedAt: updatedAt,
+              expiresAt: new Date(Date.parse(updatedAt) + FORENSICS_SOURCE_RETENTION_DAYS * 86400000).toISOString(),
+            },
+            if: { ownerId: user!.userId, assetId, sourceStoragePrefix: sourcePrefix, type: 'forensics_retention_item' },
+          }], { patch: true });
+          try {
+            const [assetResults, retentionResults] = await db.transact([assetUpdate, retentionUpdate]);
+            if (!assetResults[0] || !retentionResults[0]) {
+              return error('Upload bytes were accepted, but VDO.ai could not commit their retention deadline. Retry the same offset.', 503);
+            }
+          } catch {
+            return error('Upload bytes were accepted, but VDO.ai could not commit their retention deadline. Retry the same offset.', 503);
+          }
+        } else {
+          const [updated] = await assetUpdate;
+          if (!updated) {
+            return error('The upload state changed while saving progress. Refresh and retry from the last confirmed chunk.', 409);
+          }
         }
         return json({
           complete: finalChunk,
@@ -1303,6 +1346,7 @@ export const handler = router({
               if: { ownerId: user!.userId, forensicsJobId: latestJob.jobId, forensicsStatus: 'completed' },
             }], { patch: true });
             await db.transact([cleanJob, cleanAsset]);
+            await db.delete(FORENSICS_RETENTION_TABLE, [assetId]).catch(() => []);
             sourceCleanupStatus = 'completed';
           }
         } catch {
@@ -1380,6 +1424,9 @@ export const handler = router({
       }
       if (job.status === 'failed' && payload.status === 'failed') {
         return json({ stored: true, status: 'failed', duplicate: true });
+      }
+      if (!isActiveForensicsStatus(job.status)) {
+        return error('This forensic job is no longer active; its source-retention window may have expired.', 409);
       }
       if (payload.status === 'failed') {
         const errorCode = typeof payload.errorCode === 'string' && /^[a-z0-9_]{1,80}$/.test(payload.errorCode)
@@ -1532,8 +1579,9 @@ export const handler = router({
         }], { patch: true });
         try {
           await db.transact([cleanJob, cleanAsset]);
+          await db.delete(FORENSICS_RETENTION_TABLE, [job.assetId]).catch(() => []);
         } catch {
-          // Report remains complete; residual staging objects are deleted on user-requested media deletion.
+          // The scheduled retention sweeper will retry storage cleanup and remove this queue entry.
         }
       }
       return json({
@@ -1654,6 +1702,7 @@ export const handler = router({
           const [reportDeleted] = await storage.delete([asset.forensicsReportPath]);
           if (!reportDeleted) return error('Provider media was deleted, but VDO.ai could not confirm report deletion. Retry media deletion.', 502);
         }
+        await db.delete(FORENSICS_RETENTION_TABLE, [assetId]).catch(() => []);
         if (asset.forensicsJobId) {
           await db.tx.update('media_usage', [{
             id: asset.forensicsJobId,
