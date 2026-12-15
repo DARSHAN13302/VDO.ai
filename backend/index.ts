@@ -1221,7 +1221,12 @@ export const handler = router({
             forensicsJobId: previousJobId,
           },
         }], { patch: true });
-        await db.transact([addJob, linkJob]);
+        const extendSourceRetention = db.tx.update(FORENSICS_RETENTION_TABLE, [{
+          id: assetId,
+          record: { expiresAt: new Date(Date.now() + FORENSICS_SOURCE_RETENTION_DAYS * 86400000).toISOString() },
+          if: { ownerId: user!.userId, assetId, sourceStoragePrefix: sourcePrefix, type: 'forensics_retention_item' },
+        }], { patch: true });
+        await db.transact([addJob, linkJob, extendSourceRetention]);
       } catch {
         return error('Could not create a unique forensics job for this asset. Refresh and retry.', 409);
       }
