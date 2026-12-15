@@ -14,7 +14,7 @@ Sources: [Railway free-plan limits](https://docs.railway.com/pricing/free-plan),
 
 ## Create the persistent service
 
-A GHCR publication workflow has been deferred until this worker implementation is reviewed and merged. For the first deployment, build the container directly from the GitHub repository.
+The repository now includes a tag-triggered GHCR worker-image release workflow. It only publishes a `worker-vMAJOR.MINOR.PATCH` tag whose commit is already reachable from `main`, after Trivy scan, SBOM generation and signing/attestation. For pre-merge validation only, build directly from the feature branch; for production, use the published immutable GHCR digest after PR #1 is merged and the release workflow passes.
 
 1. Connect Railway and create a new project/service from the GitHub repository `DARSHAN13302/VDO.ai`.
 2. For a pre-merge validation deployment, select branch `feature/automatic-forensics-retention`. After PR #1 is merged, switch the service's source branch to `main`.
