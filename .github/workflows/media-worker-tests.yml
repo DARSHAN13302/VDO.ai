@@ -43,20 +43,30 @@ jobs:
         run: |
           docker volume create vdoai-volume-ci
           cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              docker logs vdoai-volume-check || true
+            fi
             docker rm -f vdoai-volume-check >/dev/null 2>&1 || true
             docker volume rm vdoai-volume-ci >/dev/null 2>&1 || true
+            exit "$status"
           }
           trap cleanup EXIT
           docker run --detach --name vdoai-volume-check --user 0:0 \
             --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
             --security-opt no-new-privileges \
             -e VDOAI_WORKER_SHARED_SECRET=0123456789abcdef0123456789abcdef \
-            -v vdoai-volume-ci:/data -p 18080:8080 vdoai-forensics-ci
+            -v vdoai-volume-ci:/data vdoai-forensics-ci
+          ready=0
           for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:18080/readyz >/dev/null; then break; fi
+            if docker exec vdoai-volume-check python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2).read()" >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
             sleep 1
           done
-          curl --fail --silent http://127.0.0.1:18080/readyz
+          test "$ready" = "1"
+          docker exec vdoai-volume-check python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/readyz').read().decode())"
           worker_uid="$(docker exec vdoai-volume-check awk '/^Uid:/ { print $2 }' /proc/1/status)"
           volume_uid="$(docker exec vdoai-volume-check stat -c '%u' /data)"
           test "$worker_uid" = "10001"
