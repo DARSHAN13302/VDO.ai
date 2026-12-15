@@ -1,0 +1,8 @@
+[
+  {
+    "name": "media-source-retention",
+    "cron": "0 * * * *",
+    "handler": "cleanupForensicsRetentionHandler",
+    "timezone": "UTC"
+  }
+]
