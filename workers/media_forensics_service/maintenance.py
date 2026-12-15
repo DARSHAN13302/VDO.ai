@@ -138,6 +138,8 @@ def create_backup(data_dir: Path, output: Path) -> dict[str, Any]:
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.is_symlink():
         raise BackupError("Refusing to replace a symlink as the backup destination.")
+    if output.exists():
+        raise BackupError("Backup destination already exists; choose a new filename to preserve prior backups.")
 
     with tempfile.TemporaryDirectory(prefix=".vdoai-backup-stage-", dir=output.parent) as stage_name:
         stage = Path(stage_name)
@@ -190,11 +192,12 @@ def create_backup(data_dir: Path, output: Path) -> dict[str, Any]:
 
 
 def _safe_member_name(name: str) -> str:
-    if "\\" in name:
+    if "\\" in name or name.startswith("/"):
+        raise BackupError("Backup archive contains an unsafe path.")
+    raw_parts = name.split("/")
+    if any(part in ("", ".", "..") for part in raw_parts):
         raise BackupError("Backup archive contains an unsafe path.")
     parsed = PurePosixPath(name)
-    if parsed.is_absolute() or any(part in ("", ".", "..") for part in parsed.parts):
-        raise BackupError("Backup archive contains an unsafe path.")
     normalized = parsed.as_posix()
     if normalized not in (DATABASE_NAME, MANIFEST_NAME):
         if len(parsed.parts) != 2 or parsed.parts[0] != "reports":
@@ -205,9 +208,10 @@ def _safe_member_name(name: str) -> str:
 
 
 def _unpack_and_validate(archive_path: Path, parent: Path) -> tuple[Path, dict[str, Any]]:
-    archive_path = archive_path.expanduser().resolve()
-    if not archive_path.is_file() or archive_path.is_symlink():
+    archive_path = archive_path.expanduser().absolute()
+    if archive_path.is_symlink() or not archive_path.is_file():
         raise BackupError("Backup archive does not exist or is not a regular file.")
+    archive_path = archive_path.resolve()
     stage = Path(tempfile.mkdtemp(prefix=".vdoai-restore-stage-", dir=parent))
     try:
         try:
@@ -302,7 +306,6 @@ def _unpack_and_validate(archive_path: Path, parent: Path) -> tuple[Path, dict[s
 
 def verify_backup(archive_path: Path) -> dict[str, Any]:
     archive_path = archive_path.expanduser().absolute()
-    archive_path.parent.mkdir(parents=True, exist_ok=True)
     stage, metadata = _unpack_and_validate(archive_path, archive_path.parent)
     shutil.rmtree(stage, ignore_errors=True)
     return metadata
