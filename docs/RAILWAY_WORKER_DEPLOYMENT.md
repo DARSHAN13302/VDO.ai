@@ -6,7 +6,7 @@ This guide deploys only the separate FastAPI worker. It does not redeploy the VD
 
 The worker is a persistent service, not a serverless function. Its current upload limit is 1.5 GiB and its tested container profile is 2 vCPU / 2 GiB RAM. The persistent volume stores SQLite job state, callback-recovery reports and in-progress work files.
 
-Railway Free currently allows up to 1 vCPU, 0.5 GB RAM and a 0.5 GB volume; services can sleep after 5–10 minutes without outbound activity. That is not a suitable always-on configuration for this tested worker. Hobby is a $5/month minimum with $5 of usage included and permits a volume up to 5 GB. Actual CPU, RAM, storage and egress use determine the bill.
+Railway Free currently includes $1 of monthly resource usage, up to 1 vCPU, 0.5 GB RAM and one 0.5 GB volume. Services can sleep after 5–10 minutes without outbound activity. Those resource limits are below this worker's tested profile. Hobby is a $5/month minimum with $5 usage included, always-on services and a volume up to 5 GB. Actual CPU, RAM, storage and egress use determine the bill.
 
 At the published rates, using the full 2-vCPU and 2-GB RAM allowance continuously for a full month plus a 5-GB volume would equate to about **$60.75/month before egress** (2 vCPU × $20 + 2 GB RAM × $10 + 5 GB volume × $0.15). This is a full-utilization ceiling estimate, not a fixed charge for the resource limits: Railway says compute is billed by the minute based on resources actually consumed, so idle CPU and actual memory usage can be lower. Hobby is a $5/month minimum with $5 usage included; usage above that increases the bill. The worker's actual idle memory, FFprobe peak memory and job-time CPU have not yet been measured on Railway. Given VDO.ai's cost-sensitive starting point, do not activate an always-on service until a real usage test and monthly budget are agreed.
 
@@ -14,7 +14,7 @@ Sources: [Railway free-plan limits](https://docs.railway.com/pricing/free-plan),
 
 ## Create the persistent service
 
-The release workflow publishes `ghcr.io/darshan13302/vdoai-media-worker` from reviewed `main`. It records the commit tag, immutable digest, BuildKit provenance and SBOM. See [the worker image release policy](WORKER_IMAGE_RELEASE.md). Deploy the exact digest from a successful release job summary rather than relying on `latest`.
+A GHCR publication workflow has been deferred until this worker implementation is reviewed and merged. For the first deployment, build the container directly from the GitHub repository.
 
 1. Connect Railway and create a new project/service from the GitHub repository `DARSHAN13302/VDO.ai`.
 2. For a pre-merge validation deployment, select branch `feature/automatic-forensics-retention`. After PR #1 is merged, switch the service's source branch to `main`.
