@@ -55,7 +55,7 @@ GET https://<railway-worker-domain>/readyz
 Expected: {"status":"ready","queue":"sqlite","checks":{"authentication":true,"ffprobe":true,"worker":true,"database":true,"storage":true}}
 ```
 
-`/healthz` and `/readyz` are liveness/readiness checks. Every `/v1/*` endpoint requires `Authorization: Bearer <shared-secret>`. The HTTPS domain is publicly reachable, but unauthenticated callers cannot enqueue jobs, poll private job IDs, retry callbacks or cancel jobs.
+`/healthz` and `/readyz` are liveness/readiness checks. Every `/v1/*` endpoint requires `Authorization: Bearer <shared-secret>`. The HTTPS domain is publicly reachable, but unauthenticated callers cannot enqueue jobs, poll private job IDs, retry callbacks or cancel jobs. `GET /v1/metrics` is also bearer-protected and exposes aggregate queue/disk metrics only. `POST /v1/jobs` returns HTTP 429 with `Retry-After: 30` when the configured pending-job or pending-byte budget is full; the AppDeploy API returns a retryable 429 to the user.
 
 Check logs for:
 - Uvicorn listening on port 8080.
