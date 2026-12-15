@@ -1239,7 +1239,7 @@ export default function App() {
                         <div className="confirmation-icon"><Trash2 size={19} /></div>
                         <h2 id="delete-media-title">Delete uploaded media permanently?</h2>
                         <p id="delete-media-description">
-                            This requests deletion of the uploaded provider copy, VDO.ai staged original chunks and saved forensic report. This action cannot be undone. Detaching media, starting a new chat or signing out will not delete these account files.
+                            This requests deletion of the uploaded provider copy, VDO.ai staged original chunks and saved forensic report. Any active FFprobe job is asked to stop before staged data is removed. This action cannot be undone. Detaching media, starting a new chat or signing out will not delete these account files.
                         </p>
                         <div className="confirmation-actions">
                             <button
