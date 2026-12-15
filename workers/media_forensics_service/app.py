@@ -535,11 +535,17 @@ class ForensicsRunner:
                         "status": "failed",
                         "errorCode": error_code,
                     })
+                if self.store.is_cancelled(job_id):
+                    self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                    return {"job_id": job_id, "status": "cancelled", "retried": False}
                 self.store.update(
                     job_id, status="failed", stage="failed", error_code=error_code,
                 )
                 return {"job_id": job_id, "status": "failed", "retried": True, "error_code": error_code}
             except Exception:
+                if self.store.is_cancelled(job_id):
+                    self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                    return {"job_id": job_id, "status": "cancelled", "retried": False}
                 self.store.update(
                     job_id, status="callback_failed", stage="callback_failed",
                     error_code=error_code,
@@ -581,6 +587,10 @@ class ForensicsRunner:
             report_path.unlink(missing_ok=True)
             return {"job_id": job_id, "status": "completed", "retried": True}
         except Exception:
+            if self.store.is_cancelled(job_id):
+                report_path.unlink(missing_ok=True)
+                self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                return {"job_id": job_id, "status": "cancelled", "retried": False}
             self.store.update(
                 job_id, status="callback_failed", stage="callback_failed",
                 error_code="result_callback_failed",
