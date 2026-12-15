@@ -1,0 +1,14 @@
+# Replace WORKER_DOMAIN with the public DNS name for this VM.
+# Example: 203.0.113.10.sslip.io
+WORKER_DOMAIN {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+    }
+
+    # FastAPI is bound to loopback on the VM and is not publicly exposed.
+    reverse_proxy 127.0.0.1:8080
+}
