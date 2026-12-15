@@ -107,6 +107,7 @@ type MediaAssetRecord = {
   sourceChunkCount?: number;
   sourceChunkHashes?: string[];
   sourceUploadCompletedAt?: string;
+  sourceRetentionStatus?: string;
   forensicsJobId?: string;
   forensicsStatus?: string;
   forensicsReportPath?: string;
@@ -358,7 +359,7 @@ export const cleanupForensicsRetentionHandler = async (event: {
             if: { ownerId: item.ownerId, assetId: item.assetId, status: job!.status },
           }], { patch: true }));
         }
-        if (freezeExpiredSource) {
+        if (freezeExpiredSource && asset) {
           const assetRecord: Record<string, unknown> = {
             forensicsStatus: 'expired', sourceRetentionStatus: decision.reason, updatedAt: new Date().toISOString(),
           };
