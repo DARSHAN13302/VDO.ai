@@ -15,7 +15,10 @@ on:
       - "workers/media_forensics/**"
       - "workers/media_forensics_service/**"
       - "workers/perspective_engine/**"
+      - "infra/oracle-cloud/**"
+      - "scripts/oracle/**"
       - ".github/workflows/media-worker-tests.yml"
+      - ".github/workflows/oracle-worker-image-release.yml"
 
 permissions:
   contents: read
