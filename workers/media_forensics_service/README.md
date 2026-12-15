@@ -19,7 +19,8 @@ This FastAPI service runs the repository's existing FFprobe inventory analyzer b
 All /v1 routes require Authorization: Bearer VDOAI_WORKER_SHARED_SECRET.
 
 - GET /healthz — liveness.
-- GET /readyz — readiness; fails closed when the shared secret is not configured.
+- GET /readyz — readiness; checks authentication configuration, FFprobe availability, a live worker thread, SQLite readability and writable data/work/report directories.
+- GET /v1/metrics — authenticated aggregate queue counts, byte totals, oldest queued age, volume usage and process uptime; no job or asset identifiers are exposed.
 - POST /v1/jobs — enqueue an idempotent job; returns HTTP 202.
 - GET /v1/jobs/{job_id} — read status and progress.
 - POST /v1/jobs/{job_id}/retry-callback — retry delivery of a saved success report or sanitized failure result without rerunning FFprobe.
