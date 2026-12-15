@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app import ForensicsRunner, JobStore, QueueCapacityError, Settings, create_app, _worker_loop
 from analyze import MediaInspectionCancelled
 
-SECRET = "vdoai-test-secret-that-is-at-least-32-bytes"
+SECRET = hashlib.sha256(b"vdoai-worker-service-unit-test").hexdigest()
 JOB_ID = "forensics_11111111111111111111111111111111"
 ASSET_ID = "asset_22222222222222222222222222222222"
 GATEWAY = "https://api-v2.appdeploy.ai/app/test/api/internal/forensics/source-chunk"
