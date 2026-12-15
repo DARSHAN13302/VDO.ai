@@ -41,53 +41,18 @@ jobs:
   javascript-dependency-audit:
     name: JavaScript dependency audit
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - name: Check out source branch for one-time lockfile bootstrap
+      - name: Check out source
         uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-      - name: Record whether the repository already tracks a lockfile
-        id: lockfile-baseline
-        shell: bash
-        run: |
-          if [ -f package-lock.json ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Set up Node.js
         uses: actions/setup-node@v7.2.0
         with:
           node-version: "22.16.0"
           package-manager-cache: false
-      - name: Resolve dependencies for this audit run
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-      - name: Commit the initial lockfile to this same-repository PR
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.lockfile-baseline.outputs.present == 'false' }}
-        env:
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        shell: bash
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package-lock.json
-          git commit -m "chore: add reproducible npm lockfile"
-          git push origin "HEAD:${PR_HEAD_REF}"
-      - name: Install resolved dependencies without lifecycle scripts
+      - name: Install exactly the reviewed lockfile dependency tree
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Audit direct and transitive dependencies
         run: npm audit --audit-level=high
-      # Short-lived migration backup. Remove after the lockfile is committed.
-      - name: Preserve generated lockfile as migration backup
-        if: always() && hashFiles('package-lock.json') != ''
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: vdoai-npm-lockfile-bootstrap
-          path: package-lock.json
-          if-no-files-found: error
-          retention-days: 1
 
   python-dependency-audit:
     name: Python dependency audit
