@@ -66,7 +66,7 @@ chmod 0644 /etc/apt/sources.list.d/caddy-stable.list
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
   docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin caddy
-systemctl enable --now docker caddy fail2ban unattended-upgrades
+systemctl enable --now docker caddy fail2ban apt-daily.timer apt-daily-upgrade.timer
 
 log "Hardening SSH; key-based access remains enabled."
 cat > /etc/ssh/sshd_config.d/60-vdoai-hardening.conf <<'EOF'
