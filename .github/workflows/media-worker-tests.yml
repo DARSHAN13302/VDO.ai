@@ -71,9 +71,10 @@ jobs:
           volume_uid="$(docker exec vdoai-volume-check stat -c '%u' /data)"
           test "$worker_uid" = "10001"
           test "$volume_uid" = "10001"
-          docker exec vdoai-volume-check id
+          docker exec --user 10001:10001 vdoai-volume-check id
           docker exec vdoai-volume-check stat -c '%u:%g %a %n' /data /data/work /data/reports
-          docker exec vdoai-volume-check sh -c 'test -w /data && test -w /data/work && test -w /data/reports && touch /data/work/permission-smoke'
+          docker exec --user 10001:10001 vdoai-volume-check sh -c 'test -w /data && test -w /data/work && test -w /data/reports && touch /data/work/permission-smoke'
+          test "$(docker exec vdoai-volume-check stat -c '%u' /data/work/permission-smoke)" = "10001"
       - name: Smoke-test FFmpeg and real FFprobe inventory inside the container
         run: |
           docker run --rm --entrypoint python vdoai-forensics-ci -c "import subprocess,sys; subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc=size=64x64:rate=2','-t','1','-c:v','mpeg4','/tmp/vdoai-smoke.mp4'],check=True); sys.path.insert(0,'/app'); from analyze import inspect_media; from pathlib import Path; report=inspect_media(Path('/tmp/vdoai-smoke.mp4')); assert report['input']['size_bytes']>0; assert report['integrity_check']['stable_during_inspection'] is True; assert any(stream.get('codec_type')=='video' for stream in report['streams'])"
