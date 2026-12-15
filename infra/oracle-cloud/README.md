@@ -42,14 +42,14 @@ If OCI reports Out of host capacity, do not upgrade or select a paid shape; try 
 
 ## 2. Publish a scanned ARM64 container image
 
-This repository includes .github/workflows/oracle-worker-image-release.yml. It runs on GitHub's public ARM64 runner and only publishes a tag whose source commit is already reachable from main. Before publication it:
+This repository includes .github/workflows/oracle-worker-image-release.yml. After the deployment-preparation PR is merged, changes to the worker or release workflow on main automatically start a build on GitHub's public ARM64 runner. The workflow also supports manually versioned oracle-worker-vMAJOR.MINOR.PATCH tags. It only publishes source commits already reachable from main. Before publication it:
 
 - Builds for linux/arm64.
 - Scans the local image for HIGH and CRITICAL vulnerabilities and secrets using Trivy.
 - Generates a CycloneDX SBOM.
 - Publishes to GHCR, signs the immutable digest with Cosign keyless signing, and attaches GitHub provenance/SBOM attestations.
 
-After the deployment-preparation PR is reviewed and merged, create a release tag on the reviewed main commit:
+After the deployment-preparation PR is reviewed and merged, wait for the automatic main-branch [Oracle worker release workflow](../../.github/workflows/oracle-worker-image-release.yml) to pass. Copy the full image digest from the workflow summary (ghcr.io/darshan13302/vdoai-media-forensics@sha256:...). For later explicit versioned releases, create a tag on a reviewed main commit:
 
 ~~~bash
 git checkout main
@@ -57,8 +57,6 @@ git pull --ff-only
 git tag oracle-worker-v0.1.0
 git push origin oracle-worker-v0.1.0
 ~~~
-
-Wait for [the Oracle worker release workflow](../../.github/workflows/oracle-worker-image-release.yml) to pass. Copy the full image digest from the workflow summary (ghcr.io/darshan13302/vdoai-media-forensics@sha256:...).
 
 The first GHCR package may be private by default. In GitHub package settings, make the worker package **public** so the VM can pull it anonymously. Public container images are currently free on GHCR. Do not create a personal access token on the VM just to pull this public image.
 
