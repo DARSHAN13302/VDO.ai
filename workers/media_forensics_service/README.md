@@ -12,7 +12,7 @@ This FastAPI service runs the repository's existing FFprobe inventory analyzer b
 - Reassembles the file on disk, verifies the overall SHA-256, then runs the existing FFprobe analyzer.
 - Verifies the source hash remained stable during FFprobe inspection.
 - Returns the complete report to the authenticated VDO.ai result callback and deletes the temporary local media file.
-- Supports status checks and cancellation requests.
+- Supports status checks and cancellation requests. During active inspection the worker polls the cancellation state while FFprobe runs, terminates the child process on request, removes temporary media and does not publish a stale report. Callback-failed reports can also be cancelled and removed from the worker volume.
 
 ## API
 
@@ -22,7 +22,7 @@ All /v1 routes require Authorization: Bearer VDOAI_WORKER_SHARED_SECRET. The que
 - GET /readyz — readiness; checks authentication configuration, FFprobe availability, a live worker thread, SQLite readability and writable data/work/report directories.
 - GET /v1/metrics — authenticated aggregate queue counts, byte totals, oldest queued age, configured admission limits, volume usage and process uptime; no job or asset identifiers are exposed.
 - POST /v1/jobs — enqueue an idempotent job; returns HTTP 202, or HTTP 429 with `Retry-After: 30` when bounded queue capacity is exhausted. Existing idempotent job submissions remain safe when the queue is full.
-- GET /v1/jobs/{job_id} — read status and progress.
+- GET /v1/jobs/{job_id} — read status and progress, including `cancel_requested` while an active job is stopping.
 - POST /v1/jobs/{job_id}/retry-callback — retry delivery of a saved success report or sanitized failure result without rerunning FFprobe.
 - DELETE /v1/jobs/{job_id} — cancel queued work or request cancellation of running work.
 
