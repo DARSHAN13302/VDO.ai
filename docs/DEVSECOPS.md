@@ -23,7 +23,7 @@ The repository currently has no committed npm lockfile. The JavaScript audit job
 
 The root `.gitleaksignore` contains two exact, commit-specific fingerprints for retired test-only placeholder bearer tokens that were never provider credentials. The literals have been removed from the current workflow/test sources and now derive test values at runtime. These two historical fingerprints are narrowly ignored; the generic API-key rules remain enabled across all other history and future commits. If an actual credential is ever identified, revoke/rotate it rather than adding a broad ignore.
 4. Re-run the relevant tests and security workflows after remediation.
-5. Before publishing a worker image, add a container vulnerability scan, generate an SBOM, sign the image and deploy by immutable digest. Those release/artifact controls are a separate gate; this workflow does not publish or deploy an image.
+5. The separate `.github/workflows/worker-image-release.yml` now builds the worker only from a reviewed commit reachable from `main`, scans the local image with Trivy v0.77.0 before publication, generates a CycloneDX SBOM, publishes versioned and source-SHA tags to GHCR, signs the immutable digest with keyless Cosign, and publishes GitHub build-provenance and SBOM attestations. The release workflow does not deploy the image or AppDeploy.
 6. Security workflow success is not a penetration test, compliance certification or proof that the running AppDeploy service is secure.
 
 ## Current limits
@@ -31,4 +31,4 @@ The root `.gitleaksignore` contains two exact, commit-specific fingerprints for 
 - `npm audit` and `pip-audit` report vulnerabilities known to their upstream advisory sources at scan time; they cannot prove a dependency is free of unknown defects. Until a committed `package-lock.json` exists, npm's resolved transitive graph can change between runs.
 - Gitleaks scans the Git history available to the checkout and redacts findings in output. A detected real secret must be revoked even if a baseline/suppression is later used.
 - CodeQL covers source patterns and supported languages; it does not replace runtime tests, authorization testing, fuzzing, infrastructure review or independent penetration testing.
-- The worker still needs a production container scan, SBOM/signature workflow, secrets-manager integration, TLS/domain, private network policy and live acceptance test before deployment.
+- The worker release pipeline exists but has not yet published a release image. The runtime still needs secrets-manager integration, TLS/domain, enforced private network policy, persistent storage and live acceptance testing before deployment.
