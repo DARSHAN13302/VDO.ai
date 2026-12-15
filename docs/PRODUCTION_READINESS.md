@@ -12,7 +12,7 @@ The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authentic
 - Preserve immutable originals; store all transformations as derived artifacts.
 - Quarantine suspicious files and enforce per-file/account/tenant/global quotas.
 - Implement user-controlled retention and verifiable deletion.
-- Add an automated expiry/cleanup job for staged originals that are never scanned or whose cleanup remains pending; user-requested deletion is currently the guaranteed cleanup path.
+- Repository source now includes an hourly AppDeploy cron, a dedicated retention queue and bounded cleanup retries. It expires unscanned staged originals after 7 days, removes source chunks after terminal jobs and blocks expired active jobs before storage deletion. It also retains worker-local callback reports for 7 days and terminal queue rows for 30 days. This is not live until the AppDeploy snapshot is redeployed with cron.json; no live worker/storage integration test has been run. User deletion remains the only path that deletes the private report.
 
 ### Container and stream parsing
 - Run pinned FFmpeg/FFprobe and MediaInfo builds in a sandbox.
