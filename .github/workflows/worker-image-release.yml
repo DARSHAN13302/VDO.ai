@@ -148,15 +148,15 @@ jobs:
           IMAGE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           {
-            echo "## VDO.ai FFprobe worker release"
-            echo ""
-            echo "- Image: `$IMAGE_NAME@$IMAGE_DIGEST`"
-            echo "- Tag: `$IMAGE_NAME:$IMAGE_TAG`"
-            echo "- Source commit: `$GITHUB_SHA`"
-            echo "- Platform: `linux/amd64`"
-            echo "- Vulnerability/secret scan: passed before publication"
-            echo "- Cosign keyless signature: created"
-            echo "- GitHub build provenance and CycloneDX SBOM attestations: created"
-            echo ""
-            echo "Deploy by immutable digest, not by a mutable tag."
+            printf '%s\n' "## VDO.ai FFprobe worker release" ""
+            printf -- '- Image: `%s@%s`\n' "$IMAGE_NAME" "$IMAGE_DIGEST"
+            printf -- '- Tag: `%s:%s`\n' "$IMAGE_NAME" "$IMAGE_TAG"
+            printf -- '- Source commit: `%s`\n' "$GITHUB_SHA"
+            printf -- '- Platform: `%s`\n' "linux/amd64"
+            printf '%s\n' \
+              "- Vulnerability/secret scan: passed before publication" \
+              "- Cosign keyless signature: created" \
+              "- GitHub build provenance and CycloneDX SBOM attestations: created" \
+              "" \
+              "Deploy by immutable digest, not by a mutable tag."
           } >> "$GITHUB_STEP_SUMMARY"
