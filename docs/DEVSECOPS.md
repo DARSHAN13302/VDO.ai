@@ -20,6 +20,8 @@ The workflow uses read-only repository access for ordinary jobs. CodeQL receives
 3. Triage CodeQL alerts, fix exploitable paths, and document accepted false positives with narrow, reviewed suppressions.
 
 The repository currently has no committed npm lockfile. The JavaScript audit job therefore generates a temporary lockfile for that run, installs with lifecycle scripts disabled and audits the resolved dependency tree. This gives a current advisory check but is not a reproducible build graph. Add and review a committed `package-lock.json` before treating npm installation as release-reproducible.
+
+The root `.gitleaksignore` contains two exact, commit-specific fingerprints for retired test-only placeholder bearer tokens that were never provider credentials. The literals have been removed from the current workflow/test sources and now derive test values at runtime. These two historical fingerprints are narrowly ignored; the generic API-key rules remain enabled across all other history and future commits. If an actual credential is ever identified, revoke/rotate it rather than adding a broad ignore.
 4. Re-run the relevant tests and security workflows after remediation.
 5. Before publishing a worker image, add a container vulnerability scan, generate an SBOM, sign the image and deploy by immutable digest. Those release/artifact controls are a separate gate; this workflow does not publish or deploy an image.
 6. Security workflow success is not a penetration test, compliance certification or proof that the running AppDeploy service is secure.
