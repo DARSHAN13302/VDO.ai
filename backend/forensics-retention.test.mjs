@@ -23,6 +23,15 @@ test('completed and callback-failed jobs no longer need original chunks', () => 
   }
 });
 
+test('expired incomplete upload sessions are frozen before source cleanup', () => {
+  const decision = decideForensicsSourceCleanup({
+    assetStatus: 'uploading', jobStatus: '', expiresAt: '2026-12-14T00:00:00.000Z', now: NOW,
+  });
+  assert.equal(decision.cleanup, true);
+  assert.equal(decision.expireUploadSession, true);
+  assert.equal(decision.expireActiveJob, false);
+});
+
 test('expired active jobs are cancelled before staged originals are removed', () => {
   const decision = decideForensicsSourceCleanup({
     assetStatus: 'uploaded', jobStatus: 'running', expiresAt: '2026-12-14T00:00:00.000Z', now: NOW,
