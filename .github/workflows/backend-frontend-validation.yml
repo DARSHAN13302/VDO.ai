@@ -8,6 +8,7 @@ on:
       - "cron.json"
       - "workers/perspective_engine/**"
       - "package.json"
+      - "package-lock.json"
       - "vite.config.ts"
       - "tsconfig.json"
       - ".github/workflows/backend-frontend-validation.yml"
@@ -18,6 +19,7 @@ on:
       - "cron.json"
       - "workers/perspective_engine/**"
       - "package.json"
+      - "package-lock.json"
       - "vite.config.ts"
       - "tsconfig.json"
       - ".github/workflows/backend-frontend-validation.yml"
@@ -34,9 +36,9 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: "22"
+          node-version: "22.16.0"
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Create CI-only AppDeploy client SDK shim
         # AppDeploy injects @appdeploy/client in its own build environment.
         # This temporary runner-only module is for static validation and is never committed or deployed.
