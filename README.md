@@ -58,9 +58,9 @@ The AppDeploy backend source adds conditional original-byte staging during new u
 - `MEDIA_WORKER_SHARED_SECRET`: a high-entropy secret of at least 32 characters, identical in the worker environment and AppDeploy secret store.
 - `MEDIA_WORKER_CALLBACK_BASE_URL`: the HTTPS AppDeploy API base path, for example `https://api-v2.appdeploy.ai/app/vidscope-ai-al7ecb`.
 
-Only upload sessions created while all three secrets are configured stage the original bytes. Files uploaded earlier must be uploaded again after setup. Staged chunks use 3 MiB parts and are removed after a validated report is stored; report JSON stays in private AppDeploy storage and is exposed through a short-lived signed link to the owning account. User-requested media deletion removes the report and any remaining staged chunks. Files staged for uploads that are never scanned, and chunks whose automatic cleanup fails, remain in private storage until the user deletes the media. An automatic TTL cleanup scheduler is not implemented yet; configure retention operations before wider public rollout.
+Only upload sessions created while all three secrets are configured stage the original bytes and register them in the retention queue. Files uploaded earlier must be uploaded again after setup. Staged chunks use 3 MiB parts. The repository now defines an hourly AppDeploy cron that processes at most 50 queue records per invocation: it removes originals after successful/terminal scans, expires unscanned originals after 7 days from the last accepted upload chunk (or scan start), and retries failed storage cleanup on later page sweeps. An expired active job is made unavailable to the source gateway and cancelled best-effort before its staged chunks are removed. The worker also retains callback-failed local reports for up to 7 days and terminal local job rows for 30 days. Private JSON reports remain available until the owner deletes the media; they are not automatically expired by this source-retention sweep. User-requested media deletion removes the report and any remaining staged chunks. The feature branch also separates detach/new-chat/sign-out from deletion and adds a non-destructive Cancel scan action; cancelling a scan stops worker processing but retains the user's provider media copy. This policy applies to VDO.ai's staged source copy, not the original on the user's device or the separate Gemini provider copy. See [the retention policy](docs/DATA_RETENTION.md). See [worker image release and digest-pinning policy](docs/WORKER_IMAGE_RELEASE.md). The cron only becomes active after the AppDeploy app is redeployed with cron.json; the older hosted snapshot does not contain it.
 
-The worker supports the existing **1.5 GiB** file limit; it is not a TB-scale or distributed worker fleet. Run one worker process per container with a persistent volume. The event log is application-maintained and not a certified chain of custody. SHA-256 proves byte consistency, not that the recording is authentic. See the [worker deployment and security guide](workers/media_forensics_service/README.md).
+The worker supports the existing **1.5 GiB** file limit; it is not a TB-scale or distributed worker fleet. Run one worker process per container with a persistent volume. The container includes a volume-ownership entrypoint that drops back to non-root UID 10001 before Uvicorn/FFprobe. See the [Railway deployment and live acceptance guide](docs/RAILWAY_WORKER_DEPLOYMENT.md) and the optional [Kubernetes worker baseline](infra/kubernetes/README.md). The K8s baseline intentionally uses one replica while the job queue is SQLite-backed. The event log is application-maintained and not a certified chain of custody. SHA-256 proves byte consistency, not that the recording is authentic. See the [worker deployment and security guide](workers/media_forensics_service/README.md).
 
 ## Local deterministic inventory starter
 
@@ -73,18 +73,20 @@ python workers/media_forensics/analyze.py /path/to/video.mp4 --output report.jso
 python -m unittest discover -s workers/media_forensics -v
 ```
 
-See [the worker README](workers/media_forensics/README.md) for Docker instructions and limitations.
+See [the worker README](workers/media_forensics/README.md) for Docker instructions and limitations. See [the Railway deployment guide](docs/RAILWAY_WORKER_DEPLOYMENT.md) for the separate asynchronous FFprobe service.
 
 ## Local development
 
-1. Install Node.js 20.19+ or 22.12+ and a compatible package manager.
-2. Run `npm install`.
+1. Install Node.js 22.16.0 (or a compatible Node.js 22.12+ runtime).
+2. Run `npm ci` to install the exact reviewed dependency tree from `package-lock.json`.
 3. Run `npm run dev`.
 4. Run `npm run build` before a release.
 
+Dependency updates must be intentional: change the dependency in `package.json`, regenerate `package-lock.json` with npm, review both diffs, run the dependency audit and build, then commit both files together. CI does not create or refresh lockfiles.
+
 Never commit provider credentials, access tokens, user media, local environment files or build output.
 
-See [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md). Storage, media workers, egress and model inference can cost money; this project does not claim unlimited free processing.
+See [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), [docs/DATA_RETENTION.md](docs/DATA_RETENTION.md), [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md), the [worker backup and recovery runbook](docs/WORKER_BACKUP_RECOVERY.md) and the [full-stack platform engineering blueprint](docs/PLATFORM_ENGINEERING_BLUEPRINT.md). Storage, media workers, egress and model inference can cost money; this project does not claim unlimited free processing.
 
 ## Multi-perspective agent design
 

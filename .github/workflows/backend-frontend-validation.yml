@@ -5,8 +5,10 @@ on:
     paths:
       - "src/**"
       - "backend/**"
+      - "cron.json"
       - "workers/perspective_engine/**"
       - "package.json"
+      - "package-lock.json"
       - "vite.config.ts"
       - "tsconfig.json"
       - ".github/workflows/backend-frontend-validation.yml"
@@ -14,8 +16,10 @@ on:
     paths:
       - "src/**"
       - "backend/**"
+      - "cron.json"
       - "workers/perspective_engine/**"
       - "package.json"
+      - "package-lock.json"
       - "vite.config.ts"
       - "tsconfig.json"
       - ".github/workflows/backend-frontend-validation.yml"
@@ -28,13 +32,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: "22"
+          node-version: "22.16.0"
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Create CI-only AppDeploy client SDK shim
         # AppDeploy injects @appdeploy/client in its own build environment.
         # This temporary runner-only module is for static validation and is never committed or deployed.
@@ -102,5 +106,5 @@ jobs:
         run: npx tsc -p tsconfig.backend-ci.json --noEmit
       - name: Build frontend
         run: npm run build
-      - name: Test server-side perspective planner
-        run: node --test backend/perspective-planner.test.mjs
+      - name: Test server-side planners and retention policy
+        run: node --test backend/perspective-planner.test.mjs backend/forensics-retention.test.mjs

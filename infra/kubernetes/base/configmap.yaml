@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vdoai-forensics-worker-config
+  namespace: vdoai
+data:
+  VDOAI_WORKER_DATA_DIR: "/data"
+  VDOAI_APPDEPLOY_API_HOSTS: "api-v2.appdeploy.ai"
+  VDOAI_STORAGE_HOST_SUFFIXES: ".amazonaws.com,.appdeploy.ai"
+  VDOAI_CALLBACK_REPORT_RETENTION_SECONDS: "604800"
+  VDOAI_TERMINAL_JOB_RETENTION_SECONDS: "2592000"
+  VDOAI_MAX_PENDING_JOBS: "100"
+  VDOAI_MAX_PENDING_BYTES: "10737418240"

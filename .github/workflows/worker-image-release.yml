@@ -1,0 +1,162 @@
+name: VDO.ai signed FFprobe worker release
+
+on:
+  push:
+    tags:
+      - "worker-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vdoai-worker-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-scan-publish-attest:
+    name: Build, scan and publish worker image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      IMAGE_NAME: ghcr.io/darshan13302/vdoai-media-forensics
+      TRIVY_VERSION: "0.77.0"
+    steps:
+      - name: Check out full source history
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Require a reviewed commit on main
+        shell: bash
+        run: |
+          git fetch origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Worker releases must come from a commit already reachable from main."
+            exit 1
+          fi
+
+      - name: Set release image tag
+        id: release
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^worker-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Use a worker-vMAJOR.MINOR.PATCH tag."
+              exit 1
+            fi
+            tag="${GITHUB_REF_NAME#worker-}"
+          else
+            tag="sha-${GITHUB_SHA:0:12}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the worker image locally
+        run: |
+          docker build --pull --platform linux/amd64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=${{ steps.release.outputs.tag }}" \
+            --tag "$IMAGE_NAME:${{ steps.release.outputs.tag }}" \
+            --tag "$IMAGE_NAME:sha-${{ steps.release.outputs.short_sha }}" \
+            --file workers/media_forensics_service/Dockerfile .
+
+      - name: Scan the local image for HIGH and CRITICAL vulnerabilities and secrets
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+            "aquasec/trivy:$TRIVY_VERSION" image \
+            --cache-dir /root/.cache/trivy \
+            --scanners vuln,secret \
+            --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            "$IMAGE_NAME:${{ steps.release.outputs.tag }}"
+
+      - name: Generate CycloneDX SBOM from the scanned image
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            "aquasec/trivy:$TRIVY_VERSION" image \
+            --cache-dir /root/.cache/trivy \
+            --format cyclonedx \
+            --output /workspace/worker-sbom.cdx.json \
+            "$IMAGE_NAME:${{ steps.release.outputs.tag }}"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish scanned image tags
+        run: |
+          docker push "$IMAGE_NAME:${{ steps.release.outputs.tag }}"
+          docker push "$IMAGE_NAME:sha-${{ steps.release.outputs.short_sha }}"
+          digest="$(docker image inspect --format='{{index .RepoDigests 0}}' "$IMAGE_NAME:${{ steps.release.outputs.tag }}" | sed 's/.*@//')"
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Could not resolve an immutable GHCR image digest."
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        id: publish
+
+      - name: Install Cosign for keyless image signing
+        uses: sigstore/cosign-installer@v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Sign the immutable worker image digest
+        run: cosign sign --yes "$IMAGE_NAME@${{ steps.publish.outputs.digest }}"
+
+      - name: Attest SLSA build provenance to GHCR
+        uses: actions/attest@v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest the CycloneDX SBOM to GHCR
+        uses: actions/attest@v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          sbom-path: worker-sbom.cdx.json
+          push-to-registry: true
+
+      - name: Upload the release SBOM
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vdoai-worker-sbom-${{ steps.release.outputs.tag }}
+          path: worker-sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish immutable release details
+        env:
+          IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
+          IMAGE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          {
+            printf '%s\n' "## VDO.ai FFprobe worker release" ""
+            printf -- '- Image: %s@%s\n' "$IMAGE_NAME" "$IMAGE_DIGEST"
+            printf -- '- Tag: %s:%s\n' "$IMAGE_NAME" "$IMAGE_TAG"
+            printf -- '- Source commit: %s\n' "$GITHUB_SHA"
+            printf -- '- Platform: %s\n' "linux/amd64"
+            printf '%s\n' \
+              "- Vulnerability/secret scan: passed before publication" \
+              "- Cosign keyless signature: created" \
+              "- GitHub build provenance and CycloneDX SBOM attestations: created" \
+              "" \
+              "Deploy by immutable digest, not by a mutable tag."
+          } >> "$GITHUB_STEP_SUMMARY"

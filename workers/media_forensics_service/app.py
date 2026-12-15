@@ -6,12 +6,14 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -19,13 +21,15 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
-from analyze import inspect_media
+from analyze import MediaInspectionCancelled, inspect_media
 
 LOG = logging.getLogger("vdoai.forensics")
 JOB_ID_RE = re.compile(r"^forensics_[a-f0-9]{32}$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 MAX_CHUNK_BYTES = 3 * 1024 * 1024
 MAX_JOB_BYTES = 1536 * 1024 * 1024
+DEFAULT_MAX_PENDING_JOBS = 100
+DEFAULT_MAX_PENDING_BYTES = 10 * 1024 * 1024 * 1024
 MAX_CHUNKS = (MAX_JOB_BYTES + MAX_CHUNK_BYTES - 1) // MAX_CHUNK_BYTES
 
 
@@ -51,6 +55,11 @@ class Settings:
     ))
     poll_seconds: float = 0.5
     callback_attempts: int = 4
+    report_retention_seconds: int = field(default_factory=lambda: max(3600, int(os.environ.get("VDOAI_CALLBACK_REPORT_RETENTION_SECONDS", str(7 * 86400)))))
+    terminal_job_retention_seconds: int = field(default_factory=lambda: max(3600, int(os.environ.get("VDOAI_TERMINAL_JOB_RETENTION_SECONDS", str(30 * 86400)))))
+    retention_interval_seconds: float = 3600.0
+    max_pending_jobs: int = field(default_factory=lambda: max(1, int(os.environ.get("VDOAI_MAX_PENDING_JOBS", str(DEFAULT_MAX_PENDING_JOBS)))))
+    max_pending_bytes: int = field(default_factory=lambda: max(MAX_JOB_BYTES, int(os.environ.get("VDOAI_MAX_PENDING_BYTES", str(DEFAULT_MAX_PENDING_BYTES)))))
 
 
 class JobCreate(BaseModel):
@@ -75,6 +84,10 @@ class JobCreate(BaseModel):
             raise ValueError("The configured upload chunk size is not supported.")
         validate_gateway_url(self.source_gateway_url, settings.allowed_gateway_hosts)
         validate_gateway_url(self.result_callback_url, settings.allowed_gateway_hosts)
+
+
+class QueueCapacityError(RuntimeError):
+    """Raised when bounded queue admission limits would be exceeded."""
 
 
 class JobStore:
@@ -109,20 +122,35 @@ class JobStore:
     def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return dict(row) if row else None
 
-    def enqueue(self, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        job_id = payload["job_id"]
+    def enqueue(self, payload: dict[str, Any], *, max_pending_jobs: int = DEFAULT_MAX_PENDING_JOBS,
+                max_pending_bytes: int = DEFAULT_MAX_PENDING_BYTES) -> tuple[dict[str, Any], bool]:
+        job_id = payload.get("job_id")
+        if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+            raise ValueError("Invalid job ID.")
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         now = utc_now()
+        incoming_bytes = int(payload["total_bytes"])
         with self._connect() as db:
+            # Serialize capacity checks and insertion so concurrent submitters cannot
+            # all pass against the same stale queue snapshot.
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             if row:
                 if row["payload_json"] != serialized:
                     raise ValueError("Job ID already exists with different source metadata.")
                 return self._row(row) or {}, False
+            capacity = db.execute(
+                "SELECT COUNT(*) AS job_count, COALESCE(SUM(total_bytes), 0) AS total_bytes "
+                "FROM jobs WHERE status IN ('queued','running')"
+            ).fetchone()
+            pending_jobs = int(capacity["job_count"])
+            pending_bytes = int(capacity["total_bytes"])
+            if pending_jobs >= max_pending_jobs or pending_bytes + incoming_bytes > max_pending_bytes:
+                raise QueueCapacityError("The worker queue is at capacity. Retry after pending jobs complete.")
             db.execute("""INSERT INTO jobs
                 (job_id,asset_id,payload_json,status,stage,progress_bytes,total_bytes,attempts,created_at,updated_at)
                 VALUES (?,?,?,'queued','queued',0,?,0,?,?)""",
-                (job_id, payload["asset_id"], serialized, payload["total_bytes"], now, now))
+                (job_id, payload["asset_id"], serialized, incoming_bytes, now, now))
             row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             return self._row(row) or {}, True
 
@@ -159,30 +187,126 @@ class JobStore:
             db.execute("UPDATE jobs SET " + ",".join(assignments) + " WHERE job_id=?", values)
 
     def request_cancel(self, job_id: str) -> str | None:
+        # Treat the route parameter as untrusted at the storage boundary too. A
+        # path-like or malformed identifier must never reach report-file handling.
+        if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+            return None
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT status FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            row = db.execute("SELECT job_id,status FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             if not row:
                 db.commit()
+                return None
+            # Use the identifier read back from the queue row for the filesystem
+            # operation, and fail closed if persisted state is malformed.
+            stored_job_id = str(row["job_id"])
+            if not JOB_ID_RE.fullmatch(stored_job_id):
+                db.commit()
+                LOG.error("Refusing report cleanup for a queue row with an invalid job identifier.")
                 return None
             status = str(row["status"])
             if status == "queued":
                 db.execute("UPDATE jobs SET status='cancelled',stage='cancelled',updated_at=? WHERE job_id=?",
                            (utc_now(), job_id))
                 result = "cancelled"
-            elif status in {"completed", "failed", "cancelled"}:
+            elif status == "callback_failed":
+                db.execute("UPDATE jobs SET status='cancelled',stage='cancelled',updated_at=? WHERE job_id=?",
+                           (utc_now(), job_id))
+                result = "cancelled"
+            elif status in {"completed", "failed", "cancelled", "expired", "callback_expired"}:
                 result = status
             else:
                 db.execute("UPDATE jobs SET cancel_requested=1,updated_at=? WHERE job_id=?",
                            (utc_now(), job_id))
                 result = "cancel_requested"
             db.commit()
-            return result
+        if status == "callback_failed" and result == "cancelled":
+            report_path = self.data_dir / "reports" / (stored_job_id + ".json")
+            try:
+                report_path.unlink(missing_ok=True)
+            except OSError:
+                LOG.warning("Could not remove cancelled callback report for job %s", job_id)
+        return result
 
     def is_cancelled(self, job_id: str) -> bool:
         with self._connect() as db:
             row = db.execute("SELECT cancel_requested,status FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             return bool(row and (row["cancel_requested"] or row["status"] == "cancelled"))
+
+    def cleanup_expired(self, *, report_retention_seconds: int, terminal_job_retention_seconds: int,
+                        now: datetime | None = None) -> dict[str, int]:
+        """Bound local report and queue retention without removing active work."""
+        current = now or datetime.now(timezone.utc)
+        report_cutoff = (current - timedelta(seconds=report_retention_seconds)).isoformat()
+        terminal_cutoff = (current - timedelta(seconds=terminal_job_retention_seconds)).isoformat()
+        callback_expired: list[str] = []
+        terminal_pruned: list[str] = []
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT job_id FROM jobs WHERE status='callback_failed' AND updated_at < ?",
+                (report_cutoff,),
+            ).fetchall()
+            callback_expired = [str(row["job_id"]) for row in rows]
+            for job_id in callback_expired:
+                db.execute(
+                    "UPDATE jobs SET status='callback_expired',stage='callback_expired',"
+                    "error_code='callback_retention_expired',updated_at=? WHERE job_id=? AND status='callback_failed'",
+                    (current.isoformat(), job_id),
+                )
+            rows = db.execute(
+                "SELECT job_id FROM jobs WHERE status IN ('completed','failed','cancelled','expired','callback_expired') AND updated_at < ?",
+                (terminal_cutoff,),
+            ).fetchall()
+            terminal_pruned = [str(row["job_id"]) for row in rows]
+            if terminal_pruned:
+                db.executemany("DELETE FROM jobs WHERE job_id=?", [(job_id,) for job_id in terminal_pruned])
+        for job_id in callback_expired + terminal_pruned:
+            report_path = self.data_dir / "reports" / (job_id + ".json")
+            try:
+                report_path.unlink(missing_ok=True)
+            except OSError:
+                LOG.warning("Could not remove expired local report for job %s", job_id)
+        return {"callback_reports_expired": len(callback_expired), "terminal_jobs_pruned": len(terminal_pruned)}
+
+    def ping(self) -> None:
+        """Verify that the durable queue database is readable."""
+        with self._connect() as db:
+            db.execute("SELECT COUNT(*) FROM jobs").fetchone()
+
+    def queue_metrics(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """Return aggregate queue statistics without exposing job IDs or payloads."""
+        current = now or datetime.now(timezone.utc)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT status, COUNT(*) AS job_count, COALESCE(SUM(total_bytes), 0) AS total_bytes "
+                "FROM jobs GROUP BY status"
+            ).fetchall()
+            oldest = db.execute(
+                "SELECT created_at FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1"
+            ).fetchone()
+        counts = {str(row["status"]): int(row["job_count"]) for row in rows}
+        bytes_by_status = {str(row["status"]): int(row["total_bytes"]) for row in rows}
+        oldest_age: int | None = None
+        if oldest:
+            created_at = datetime.fromisoformat(str(oldest["created_at"]))
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            oldest_age = max(0, int((current - created_at).total_seconds()))
+        queued_jobs = counts.get("queued", 0)
+        active_jobs = counts.get("running", 0)
+        queued_bytes = bytes_by_status.get("queued", 0)
+        active_bytes = bytes_by_status.get("running", 0)
+        return {
+            "jobs_total": sum(counts.values()),
+            "queue_depth": queued_jobs,
+            "active_jobs": active_jobs,
+            "pending_jobs": queued_jobs + active_jobs,
+            "status_counts": counts,
+            "queued_bytes": queued_bytes,
+            "active_bytes": active_bytes,
+            "pending_bytes": queued_bytes + active_bytes,
+            "oldest_queued_age_seconds": oldest_age,
+        }
 
 
 def validate_gateway_url(value: str, allowed_hosts: frozenset[str]) -> str:
@@ -279,6 +403,8 @@ class ForensicsRunner:
     def _callback(self, client: httpx.Client, payload: dict[str, Any], body: dict[str, Any]) -> None:
         last_error: Exception | None = None
         for attempt in range(self.settings.callback_attempts):
+            if self.store.is_cancelled(payload["job_id"]):
+                raise MediaInspectionCancelled("Media inspection was cancelled.")
             try:
                 response = client.post(payload["result_callback_url"], json=body,
                     headers={"Authorization": "Bearer " + self.settings.shared_secret})
@@ -304,7 +430,14 @@ class ForensicsRunner:
             if self.store.is_cancelled(job_id):
                 raise RuntimeError("cancelled")
             self.store.update(job_id, status="running", stage="inspecting", progress_bytes=total_bytes)
-            report = self.inspector(input_path, timeout_seconds=self.settings.ffprobe_timeout_seconds)
+            cancel_check = lambda: self.store.is_cancelled(job_id)
+            report = self.inspector(
+                input_path,
+                timeout_seconds=self.settings.ffprobe_timeout_seconds,
+                cancel_check=cancel_check,
+            )
+            if cancel_check():
+                raise MediaInspectionCancelled("Media inspection was cancelled.")
             input_info = report.get("input") if isinstance(report, dict) else None
             if not isinstance(input_info, dict):
                 raise ValueError("ffprobe_report_missing_input")
@@ -333,16 +466,26 @@ class ForensicsRunner:
             serialized = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
             if len(serialized.encode("utf-8")) > 4 * 1024 * 1024:
                 raise ValueError("report_size_limit_exceeded")
+            if cancel_check():
+                raise MediaInspectionCancelled("Media inspection was cancelled.")
             report_path.write_text(serialized, encoding="utf-8")
             self.store.update(job_id, status="running", stage="publishing", progress_bytes=total_bytes)
             try:
+                if cancel_check():
+                    raise MediaInspectionCancelled("Media inspection was cancelled.")
                 with self._client() as client:
                     self._callback(client, payload, {
                         "jobId": job_id, "status": "completed", "sourceSha256": source_sha,
                         "sourceBytes": total_bytes, "verifiedChunkCount": payload["chunk_count"],
                         "report": report,
                     })
+            except MediaInspectionCancelled:
+                raise
             except Exception:
+                if self.store.is_cancelled(job_id):
+                    self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                    report_path.unlink(missing_ok=True)
+                    return
                 # Preserve the completed report so callback delivery can be retried
                 # without downloading or inspecting the source a second time.
                 self.store.update(
@@ -350,16 +493,28 @@ class ForensicsRunner:
                     progress_bytes=total_bytes, error_code="result_callback_failed",
                 )
                 return
+            if self.store.is_cancelled(job_id):
+                self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                report_path.unlink(missing_ok=True)
+                return
             self.store.update(job_id, status="completed", stage="completed",
                               progress_bytes=total_bytes, clear_error=True)
             report_path.unlink(missing_ok=True)
+        except MediaInspectionCancelled:
+            self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+            report_path.unlink(missing_ok=True)
         except RuntimeError as exc:
-            if str(exc) == "cancelled":
-                self.store.update(job_id, status="cancelled", stage="cancelled")
+            if str(exc) == "cancelled" or self.store.is_cancelled(job_id):
+                self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                report_path.unlink(missing_ok=True)
             else:
                 # Never publish raw tool exception text, filesystem paths or subprocess details.
                 self._publish_failure(payload, "media_inspection_failed")
         except Exception as exc:
+            if self.store.is_cancelled(job_id):
+                self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                report_path.unlink(missing_ok=True)
+                return
             code = str(exc) if str(exc) in {
                 "source_manifest_index_mismatch", "source_manifest_size_mismatch",
                 "source_manifest_hash_mismatch", "source_chunk_size_mismatch",
@@ -376,7 +531,7 @@ class ForensicsRunner:
         row = self.store.get(job_id)
         if not row:
             raise KeyError("job_not_found")
-        if row["status"] != "callback_failed":
+        if row["status"] != "callback_failed" or self.store.is_cancelled(job_id):
             return {"job_id": job_id, "status": row["status"], "retried": False}
         payload = json.loads(row["payload_json"])
         report_path = self.settings.data_dir / "reports" / (job_id + ".json")
@@ -393,11 +548,17 @@ class ForensicsRunner:
                         "status": "failed",
                         "errorCode": error_code,
                     })
+                if self.store.is_cancelled(job_id):
+                    self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                    return {"job_id": job_id, "status": "cancelled", "retried": False}
                 self.store.update(
                     job_id, status="failed", stage="failed", error_code=error_code,
                 )
                 return {"job_id": job_id, "status": "failed", "retried": True, "error_code": error_code}
             except Exception:
+                if self.store.is_cancelled(job_id):
+                    self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                    return {"job_id": job_id, "status": "cancelled", "retried": False}
                 self.store.update(
                     job_id, status="callback_failed", stage="callback_failed",
                     error_code=error_code,
@@ -417,6 +578,9 @@ class ForensicsRunner:
                 or verified_chunks != payload["chunk_count"]
                 or acquisition.get("all_chunk_hashes_verified") is not True):
                 raise ValueError("callback_report_integrity_invalid")
+            if self.store.is_cancelled(job_id):
+                report_path.unlink(missing_ok=True)
+                return {"job_id": job_id, "status": "cancelled", "retried": False}
             with self._client() as client:
                 self._callback(client, payload, {
                     "jobId": job_id,
@@ -426,6 +590,9 @@ class ForensicsRunner:
                     "verifiedChunkCount": verified_chunks,
                     "report": report,
                 })
+            if self.store.is_cancelled(job_id):
+                report_path.unlink(missing_ok=True)
+                return {"job_id": job_id, "status": "cancelled", "retried": False}
             self.store.update(
                 job_id, status="completed", stage="completed",
                 progress_bytes=source_bytes, clear_error=True,
@@ -433,6 +600,10 @@ class ForensicsRunner:
             report_path.unlink(missing_ok=True)
             return {"job_id": job_id, "status": "completed", "retried": True}
         except Exception:
+            if self.store.is_cancelled(job_id):
+                report_path.unlink(missing_ok=True)
+                self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                return {"job_id": job_id, "status": "cancelled", "retried": False}
             self.store.update(
                 job_id, status="callback_failed", stage="callback_failed",
                 error_code="result_callback_failed",
@@ -447,18 +618,64 @@ class ForensicsRunner:
                 })
             self.store.update(payload["job_id"], status="failed", stage="failed", error_code=error_code)
         except Exception:
-            self.store.update(payload["job_id"], status="callback_failed",
-                              stage="callback_failed", error_code=error_code)
+            if self.store.is_cancelled(payload["job_id"]):
+                self.store.update(
+                    payload["job_id"], status="cancelled", stage="cancelled", clear_error=True,
+                )
+            else:
+                self.store.update(payload["job_id"], status="callback_failed",
+                                  stage="callback_failed", error_code=error_code)
 
 
 def _worker_loop(stop: threading.Event, store: JobStore, runner: ForensicsRunner,
                  poll_seconds: float) -> None:
+    retry_delay = 0.5
     while not stop.is_set():
-        job = store.claim_next()
-        if job is None:
-            stop.wait(poll_seconds)
-        else:
-            runner.process(job)
+        try:
+            job = store.claim_next()
+            if job is None:
+                retry_delay = 0.5
+                stop.wait(poll_seconds)
+                continue
+            try:
+                runner.process(job)
+            except Exception:
+                job_id = str(job.get("job_id") or "")
+                LOG.exception("Unexpected worker failure while processing job %s", job_id or "unknown")
+                try:
+                    payload = json.loads(job.get("payload_json") or "{}")
+                    if not isinstance(payload, dict) or payload.get("job_id") != job_id:
+                        raise ValueError("job_payload_invalid")
+                    runner._publish_failure(payload, "worker_internal_error")
+                except Exception:
+                    LOG.exception("Could not publish sanitized failure for job %s", job_id or "unknown")
+                    if job_id:
+                        try:
+                            store.update(
+                                job_id, status="callback_failed", stage="callback_failed",
+                                error_code="worker_internal_error",
+                            )
+                        except Exception:
+                            LOG.exception("Could not persist failure state for job %s", job_id)
+            retry_delay = 0.5
+        except Exception:
+            LOG.exception("Worker queue poll failed; retrying in %.1f seconds", retry_delay)
+            stop.wait(retry_delay)
+            retry_delay = min(retry_delay * 2, 30.0)
+
+
+def _retention_loop(stop: threading.Event, store: JobStore, settings: Settings) -> None:
+    while not stop.is_set():
+        try:
+            counts = store.cleanup_expired(
+                report_retention_seconds=settings.report_retention_seconds,
+                terminal_job_retention_seconds=settings.terminal_job_retention_seconds,
+            )
+            if counts["callback_reports_expired"] or counts["terminal_jobs_pruned"]:
+                LOG.info("Local retention sweep completed: %s", counts)
+        except Exception:
+            LOG.exception("Local retention sweep failed; it will retry on the next interval")
+        stop.wait(settings.retention_interval_seconds)
 
 
 def create_app(settings: Settings | None = None, *, inspector: Callable[..., dict[str, Any]] = inspect_media,
@@ -468,19 +685,27 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
     runner = ForensicsRunner(configuration, store, inspector=inspector, transport=transport)
     stop = threading.Event()
     thread: threading.Thread | None = None
+    retention_thread: threading.Thread | None = None
+    started_at = time.monotonic()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal thread
+        nonlocal thread, retention_thread
         if start_worker:
             thread = threading.Thread(target=_worker_loop,
                 args=(stop, store, runner, configuration.poll_seconds),
                 daemon=True, name="vdoai-forensics-queue")
+            retention_thread = threading.Thread(target=_retention_loop,
+                args=(stop, store, configuration),
+                daemon=True, name="vdoai-forensics-retention")
             thread.start()
+            retention_thread.start()
         yield
         stop.set()
         if thread:
             thread.join(timeout=10)
+        if retention_thread:
+            retention_thread.join(timeout=10)
 
     app = FastAPI(title="VDO.ai Media Forensics Worker", version="1.0.0",
         docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -498,17 +723,76 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
         return {"status": "ok", "service": "vdoai-media-forensics"}
 
     @app.get("/readyz")
-    async def ready() -> dict[str, str]:
-        if len(configuration.shared_secret) < 32:
-            raise HTTPException(status_code=503, detail="Worker authentication is not configured.")
-        return {"status": "ready", "queue": "sqlite"}
+    async def ready() -> dict[str, Any]:
+        checks = {
+            "authentication": len(configuration.shared_secret) >= 32,
+            "ffprobe": shutil.which("ffprobe") is not None,
+            "worker": bool(thread and thread.is_alive()),
+            "database": False,
+            "storage": False,
+        }
+        try:
+            store.ping()
+            checks["database"] = True
+        except Exception:
+            LOG.warning("Worker readiness check: queue database unavailable")
+        try:
+            for directory in (
+                configuration.data_dir,
+                configuration.data_dir / "work",
+                configuration.data_dir / "reports",
+            ):
+                directory.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryFile(dir=directory):
+                    pass
+            checks["storage"] = True
+        except OSError:
+            LOG.warning("Worker readiness check: persistent storage is not writable")
+        ready_state = all(checks.values())
+        result = {"status": "ready" if ready_state else "not_ready", "queue": "sqlite", "checks": checks}
+        if not ready_state:
+            raise HTTPException(status_code=503, detail=result)
+        return result
+
+    @app.get("/v1/metrics")
+    async def metrics(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        require_worker_token(authorization)
+        try:
+            queue = store.queue_metrics()
+            disk = shutil.disk_usage(configuration.data_dir)
+        except Exception as exc:
+            LOG.warning("Worker metrics are unavailable: %s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Worker metrics are temporarily unavailable.") from exc
+        return {
+            "queue": {
+                **queue,
+                "max_pending_jobs": configuration.max_pending_jobs,
+                "max_pending_bytes": configuration.max_pending_bytes,
+            },
+            "storage": {
+                "total_bytes": disk.total,
+                "used_bytes": disk.used,
+                "free_bytes": disk.free,
+            },
+            "uptime_seconds": max(0, int(time.monotonic() - started_at)),
+        }
 
     @app.post("/v1/jobs", status_code=202)
     async def submit_job(request: JobCreate, authorization: str | None = Header(default=None)):
         require_worker_token(authorization)
         try:
             request.validate_manifest(configuration)
-            row, created = store.enqueue(request.model_dump())
+            row, created = store.enqueue(
+                request.model_dump(),
+                max_pending_jobs=configuration.max_pending_jobs,
+                max_pending_bytes=configuration.max_pending_bytes,
+            )
+        except QueueCapacityError as exc:
+            raise HTTPException(
+                status_code=429,
+                detail="Worker queue is at capacity. Retry after pending jobs complete.",
+                headers={"Retry-After": "30"},
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"job_id": request.job_id, "status": row["status"], "created": created}
@@ -522,7 +806,8 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
         if not row:
             raise HTTPException(status_code=404, detail="Job not found.")
         return {
-            "job_id": job_id, "asset_id": row["asset_id"], "status": row["status"],
+            "job_id": job_id, "asset_id": row["asset_id"],
+            "status": "cancel_requested" if row["cancel_requested"] else row["status"],
             "stage": row["stage"], "progress_bytes": row["progress_bytes"],
             "total_bytes": row["total_bytes"], "error_code": row["error_code"],
             "updated_at": row["updated_at"],

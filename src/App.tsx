@@ -274,8 +274,11 @@ export default function App() {
     const [geminiConfigured, setGeminiConfigured] = useState(false);
     const [forensicsConfigured, setForensicsConfigured] = useState(false);
     const [forensicsStarting, setForensicsStarting] = useState(false);
+    const [forensicsCanceling, setForensicsCanceling] = useState(false);
     const [forensicsJob, setForensicsJob] = useState<ForensicsJobState | null>(null);
     const [forensicsError, setForensicsError] = useState('');
+    const [showDeleteMediaConfirm, setShowDeleteMediaConfirm] = useState(false);
+    const [mediaDeleting, setMediaDeleting] = useState(false);
     const [media, setMedia] = useState<MediaAsset | null>(null);
     const [frames, setFrames] = useState<Frame[]>([]);
     const [sampleAudio, setSampleAudio] = useState<{ data: string; mimeType: string } | null>(null);
@@ -299,6 +302,11 @@ export default function App() {
     const audioInput = useRef<HTMLInputElement>(null);
     const composer = useRef<HTMLTextAreaElement>(null);
     const bottomRef = useRef<HTMLDivElement>(null);
+    const cancelDeleteButton = useRef<HTMLButtonElement>(null);
+
+    useEffect(() => {
+        if (showDeleteMediaConfirm) cancelDeleteButton.current?.focus();
+    }, [showDeleteMediaConfirm]);
 
     useEffect(() => {
         setPerspectivePlan(null);
@@ -408,6 +416,33 @@ export default function App() {
         return next;
     }
 
+    async function cancelForensics() {
+        const current = media;
+        if (!current?.assetId || !forensicsJob?.jobId || forensicsCanceling || !user) return;
+        setForensicsCanceling(true);
+        setForensicsError('');
+        try {
+            const response = await api.post('/api/media/forensics/cancel', { assetId: current.assetId });
+            const status = typeof response.data?.status === 'string' ? response.data.status : 'cancel_requested';
+            setForensicsJob(previous => previous?.jobId === forensicsJob.jobId
+                ? { ...previous, status, stage: status }
+                : previous);
+            setNotice(status === 'cancelled'
+                ? 'FFprobe scan cancelled. Your uploaded media and account reports were not deleted.'
+                : status === 'completed'
+                    ? 'The scan completed just before cancellation took effect. Your report is available, and your uploaded media was kept.'
+                    : status === 'failed'
+                        ? 'The scan had already failed. Your uploaded media remains in your account.'
+                        : 'Cancellation requested. FFprobe is stopping; your uploaded media remains in your account.');
+            // The status-polling effect follows the updated job state. Avoid a
+            // second request racing with a detach or a newly selected media asset.
+        } catch (err) {
+            setForensicsError(getUserFacingError(err, 'The scan could not be cancelled yet. Refresh status and retry.'));
+        } finally {
+            setForensicsCanceling(false);
+        }
+    }
+
     async function startForensics() {
         const current = media;
         if (!current?.assetId || current.engine !== 'gemini' || current.sourceUrl
@@ -436,22 +471,12 @@ export default function App() {
 
     async function signOut() {
         try {
-            const mediaCleanupConfirmed = await removeMedia();
             await auth.signOut();
+            clearMediaAttachment();
             setUser(null);
-            setMedia(null);
-            setFrames([]);
-            setSampleAudio(null);
-            setInteractionId('');
-            setPendingInteractionId('');
-            setPendingAssetId('');
-            setPendingPrompt('');
-            setPendingSource('');
-            setNotice(mediaCleanupConfirmed
-                ? 'You have signed out. Attached provider media deletion was confirmed.'
-                : 'You have signed out, but provider media deletion could not be confirmed. The provider controls its automatic expiry.');
+            setNotice('You have signed out. Uploaded media and forensic reports remain in your account unless you explicitly delete them.');
         } catch {
-            setNotice('Sign-out failed. Please try again.');
+            setNotice('Sign-out failed. Your current conversation and attached media have been kept.');
         }
     }
 
@@ -689,8 +714,7 @@ export default function App() {
         }
     }
 
-    async function removeMedia(): Promise<boolean> {
-        const current = media;
+    function clearMediaAttachment() {
         setMedia(null);
         setForensicsJob(null);
         setForensicsError('');
@@ -703,29 +727,44 @@ export default function App() {
         setPendingSource('');
         if (videoUrl) URL.revokeObjectURL(videoUrl);
         setVideoUrl('');
-        let cleanupConfirmed = true;
-        if (current?.engine === 'gemini' && current.assetId && user) {
-            try {
-                const response = await api.post('/api/media/delete', { assetId: current.assetId });
-                cleanupConfirmed = Boolean(response.data?.deleted);
-            } catch {
-                cleanupConfirmed = false;
+        setShowDeleteMediaConfirm(false);
+    }
+
+    function detachMedia() {
+        const accountMedia = media?.engine === 'gemini' && Boolean(media.assetId) && !media.sourceUrl;
+        clearMediaAttachment();
+        setNotice(accountMedia
+            ? 'Media detached from this conversation. Your uploaded file and saved reports remain in your account.'
+            : 'Media detached from this conversation. No account media was deleted.');
+    }
+
+    async function deleteMediaPermanently() {
+        const current = media;
+        if (!current?.assetId || current.engine !== 'gemini' || current.sourceUrl || !user) return;
+        setMediaDeleting(true);
+        try {
+            const response = await api.post('/api/media/delete', { assetId: current.assetId });
+            if (response.data?.deleted !== true) {
+                throw new Error('The server did not confirm complete media deletion.');
             }
+            clearMediaAttachment();
+            setNotice('The uploaded media and associated VDO.ai staged data and forensic report were deleted.');
+        } catch (err) {
+            const detail = getUserFacingError(err, 'The deletion request could not be fully confirmed.');
+            setNotice('Deletion was not fully confirmed. Some provider or storage copies may already have been removed. The media remains attached so you can review the error and retry safely. ' + detail);
+        } finally {
+            setMediaDeleting(false);
         }
-        setNotice(cleanupConfirmed
-            ? 'Media detached and provider deletion confirmed.'
-            : 'Media detached locally, but provider deletion could not be confirmed. The provider controls automatic expiry.');
-        return cleanupConfirmed;
     }
 
     function resetChat() {
-        void removeMedia();
+        detachMedia();
         setMessages([]);
         setDraft('');
         setPendingPrompt('');
         setPendingSource('');
         setPendingAssetId('');
-        setNotice('');
+        setNotice('New chat started. Your uploaded media and saved reports remain in your account.');
         setSidebarOpen(false);
     }
 
@@ -1002,7 +1041,12 @@ export default function App() {
                                     <div className="media-chip">
                                         {media.kind === 'video' ? <Film size={15} /> : <Headphones size={15} />}
                                         <span>{media.name}<small>{media.sizeBytes ? formatBytes(media.sizeBytes) : 'Public link'} · {media.engine === 'gemini' ? 'Full media' : 'Sampled preview'}{media.duration ? ' · ' + formatDuration(media.duration) : ''}</small></span>
-                                        <button onClick={() => void removeMedia()} aria-label="Remove media"><X size={14} /></button>
+                                        <div className="media-chip-actions">
+                                            {media.engine === 'gemini' && media.assetId && !media.sourceUrl && (
+                                                <button className="media-chip-delete" onClick={() => setShowDeleteMediaConfirm(true)} disabled={mediaDeleting} title="Permanently delete uploaded media">Delete</button>
+                                            )}
+                                            <button onClick={detachMedia} aria-label="Detach media from this conversation; uploaded media remains in your account" title="Detach from chat · keeps uploaded media"><X size={14} /></button>
+                                        </div>
                                     </div>
                                     {videoUrl && <video className="video-preview" src={videoUrl} controls playsInline />}
                                 </div>
@@ -1033,7 +1077,16 @@ export default function App() {
                             {media && <div className="context-strip">
                                 <div className="context-icon">{media.kind === 'video' ? <Film size={16} /> : <Headphones size={16} />}</div>
                                 <div><strong>{media.engine === 'gemini' ? 'Full-media context attached' : 'Sampled preview attached'}</strong><span>{media.engine === 'gemini' ? 'Original media file · provider-native analysis' : frames.length + ' timestamped frames · limited audio input'}{media.duration ? ' · ' + formatDuration(media.duration) : ''}</span></div>
-                                <button onClick={() => void removeMedia()} title="Remove media"><Trash2 size={15} /></button>
+                                <div className="context-actions">
+                                    {media.engine === 'gemini' && media.assetId && !media.sourceUrl && (
+                                        <button className="permanent-delete-action" onClick={() => setShowDeleteMediaConfirm(true)} disabled={mediaDeleting} title="Permanently delete uploaded media and associated reports">
+                                            <Trash2 size={14} /> Delete
+                                        </button>
+                                    )}
+                                    <button className="detach-media-action" onClick={detachMedia} title="Detach from this conversation; keep the uploaded media">
+                                        <X size={15} />
+                                    </button>
+                                </div>
                             </div>}
                             <div className="message-list">
                                 {messages.map(message => (
@@ -1103,7 +1156,9 @@ export default function App() {
                                     <p>This file was uploaded before original-byte staging was enabled. Re-upload this file after worker setup to create the verified source manifest needed for FFprobe.</p>
                                 ) : (
                                     <>
-                                        {!forensicsJob || forensicsJob.status === 'failed' || forensicsJob.status === 'cancelled' ? (
+                                        {forensicsJob?.status === 'expired' ? (
+                                            <small className="forensics-error-code">The staged original source has expired and was removed from VDO.ai storage. Re-upload this media to run a new FFprobe scan; the existing Gemini attachment remains separate.</small>
+                                        ) : !forensicsJob || forensicsJob.status === 'failed' || forensicsJob.status === 'cancelled' ? (
                                             <button className="forensics-start-button" onClick={() => void startForensics()} disabled={forensicsStarting || uploading || loading}>
                                                 {forensicsStarting ? 'Starting inspection…' : forensicsJob?.status === 'failed' ? 'Retry FFprobe inspection' : 'Run source integrity + FFprobe scan'}
                                             </button>
@@ -1115,6 +1170,17 @@ export default function App() {
                                                 </div>
                                                 <progress max={100} value={forensicsJob.progressPercent || 0} />
                                                 <small>{Math.round(forensicsJob.progressPercent || 0)}% of original bytes verified and processed</small>
+                                                {forensicsJob.status === 'cancel_requested' ? (
+                                                    <small className="forensics-cancel-pending">Cancellation requested. The worker is stopping FFprobe; your uploaded media is being kept.</small>
+                                                ) : forensicsJob.status !== 'completed' && (
+                                                    <button
+                                                        className="forensics-cancel-button"
+                                                        onClick={() => void cancelForensics()}
+                                                        disabled={forensicsCanceling || forensicsStarting}
+                                                    >
+                                                        {forensicsCanceling ? 'Requesting stop…' : 'Cancel scan · keep my media'}
+                                                    </button>
+                                                )}
                                             </div>
                                         )}
                                         {forensicsJob?.reportSummary && (
@@ -1140,13 +1206,13 @@ export default function App() {
                                                 </button>
                                             </>
                                         )}
-                                        {forensicsJob?.status && !['completed', 'queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed'].includes(forensicsJob.status) && (
+                                        {forensicsJob?.status && !['completed', 'queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed', 'cancel_requested', 'expired'].includes(forensicsJob.status) && (
                                             <small className="forensics-error-code">Worker status: {forensicsJob.status}{forensicsJob.errorCode ? ' · ' + forensicsJob.errorCode : ''}</small>
                                         )}
                                     </>
                                 )}
                                 {forensicsError && <small className="forensics-error-code">{forensicsError}</small>}
-                                <small className="forensics-disclaimer">SHA-256 verifies byte consistency, not whether the recording itself is authentic. Staged source chunks are removed after the report is safely stored; media deletion also removes the report.</small>
+                                <small className="forensics-disclaimer">SHA-256 verifies byte consistency, not whether the recording itself is authentic. Staged originals expire after 7 days if not scanned and are removed after terminal scans; private reports remain until you delete the media.</small>
                             </div>
                         )}
 
@@ -1175,7 +1241,7 @@ export default function App() {
                             <small>Keep this tab open until the upload finishes. Media is sent in authenticated, resumable 3 MiB chunks; keep this tab open.</small>
                         </div>
                     )}
-                    {media && <div className="composer-attachments"><span>{media.kind === 'video' ? <Film size={13} /> : <AudioLines size={13} />} {media.name}</span><button onClick={() => void removeMedia()} aria-label="Remove attachment"><X size={13} /></button></div>}
+                    {media && <div className="composer-attachments"><span>{media.kind === 'video' ? <Film size={13} /> : <AudioLines size={13} />} {media.name}</span><button onClick={detachMedia} aria-label="Detach attachment from this conversation; keep uploaded media" title="Detach from chat · keeps uploaded media"><X size={13} /></button></div>}
                     <div className="composer-box">
                         <div className="composer-toolbar">
                             <div className="attach-menu-wrap">
@@ -1196,6 +1262,44 @@ export default function App() {
                     <div className="composer-legal">VDO.ai · Full-media analysis requires sign-in and is subject to fair-use limits.</div>
                 </footer>
             </main>
+            {showDeleteMediaConfirm && media?.engine === 'gemini' && media.assetId && !media.sourceUrl && (
+                <div className="confirmation-backdrop">
+                    <section
+                        className="confirmation-dialog"
+                        role="alertdialog"
+                        aria-modal="true"
+                        aria-labelledby="delete-media-title"
+                        aria-describedby="delete-media-description"
+                        tabIndex={-1}
+                        onKeyDown={event => {
+                            if (event.key === 'Escape' && !mediaDeleting) setShowDeleteMediaConfirm(false);
+                        }}
+                    >
+                        <div className="confirmation-icon"><Trash2 size={19} /></div>
+                        <h2 id="delete-media-title">Delete uploaded media permanently?</h2>
+                        <p id="delete-media-description">
+                            This requests deletion of the uploaded provider copy, VDO.ai staged original chunks and saved forensic report. Any active FFprobe job is asked to stop before staged data is removed. This action cannot be undone. Detaching media, starting a new chat or signing out will not delete these account files.
+                        </p>
+                        <div className="confirmation-actions">
+                            <button
+                                ref={cancelDeleteButton}
+                                className="confirmation-keep-button"
+                                onClick={() => setShowDeleteMediaConfirm(false)}
+                                disabled={mediaDeleting}
+                            >
+                                Keep my media
+                            </button>
+                            <button
+                                className="confirmation-delete-button"
+                                onClick={() => void deleteMediaPermanently()}
+                                disabled={mediaDeleting}
+                            >
+                                {mediaDeleting ? 'Requesting deletion…' : 'Delete permanently'}
+                            </button>
+                        </div>
+                    </section>
+                </div>
+            )}
         </div>
     );
 }

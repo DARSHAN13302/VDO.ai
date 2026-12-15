@@ -1366,3 +1366,191 @@ button:disabled {
   .forensics-start-button,
   .forensics-report-button { width: 100%; justify-self: stretch; }
 }
+
+
+/* Explicit, non-destructive media lifecycle controls */
+.context-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.context-strip .context-actions button {
+  margin-left: 0;
+}
+.context-strip .permanent-delete-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 29px;
+  padding: 0 9px;
+  border: 1px solid #efd6dc;
+  border-radius: 7px;
+  background: #fff8f9;
+  color: #a84359;
+  font-size: 9px;
+  font-weight: 650;
+}
+.context-strip .permanent-delete-action:hover {
+  border-color: #dfaab5;
+  background: #fff1f3;
+  color: #923047;
+}
+.context-strip .detach-media-action {
+  width: 29px;
+  height: 29px;
+  border: 1px solid #e7e9f0;
+  border-radius: 7px;
+  background: #fff;
+  color: #778098;
+}
+.context-strip .detach-media-action:hover {
+  border-color: #c9c4fa;
+  background: #f8f7ff;
+  color: #5144d2;
+}
+.confirmation-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(16, 23, 41, 0.56);
+  backdrop-filter: blur(3px);
+}
+.confirmation-dialog {
+  width: min(100%, 440px);
+  padding: 23px;
+  border: 1px solid #e7e9f0;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 24px 80px rgba(16, 23, 41, 0.26);
+  outline: none;
+}
+.confirmation-icon {
+  display: grid;
+  place-items: center;
+  width: 39px;
+  height: 39px;
+  margin-bottom: 14px;
+  border-radius: 11px;
+  background: #fff0f2;
+  color: #aa4057;
+}
+.confirmation-dialog h2 {
+  margin: 0 0 9px;
+  color: #202942;
+  font: 750 17px Manrope, sans-serif;
+  letter-spacing: -0.45px;
+}
+.confirmation-dialog p {
+  margin: 0;
+  color: #66718a;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.confirmation-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 22px;
+}
+.confirmation-actions button {
+  min-height: 37px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 650;
+}
+.confirmation-keep-button {
+  border: 1px solid #e3e6ef;
+  background: #fff;
+  color: #59647c;
+}
+.confirmation-keep-button:hover {
+  border-color: #c9c4fa;
+  color: #5144d2;
+}
+.confirmation-delete-button {
+  border: 1px solid #a83e55;
+  background: #a83e55;
+  color: #fff;
+}
+.confirmation-delete-button:hover {
+  border-color: #8e2f45;
+  background: #8e2f45;
+}
+.confirmation-actions button:focus-visible,
+.context-actions button:focus-visible,
+.media-chip button:focus-visible,
+.composer-attachments button:focus-visible {
+  outline: 3px solid rgba(101, 88, 232, 0.28);
+  outline-offset: 2px;
+}
+@media (max-width: 520px) {
+  .confirmation-dialog {
+    padding: 19px;
+  }
+  .confirmation-actions {
+    flex-direction: column-reverse;
+  }
+  .confirmation-actions button {
+    width: 100%;
+  }
+}
+
+.media-chip-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.media-selection .media-chip-actions button {
+  margin-left: 0;
+}
+.media-chip-actions .media-chip-delete {
+  min-height: 25px;
+  padding: 0 7px;
+  border: 1px solid #efd6dc;
+  border-radius: 6px;
+  background: #fff8f9;
+  color: #a84359;
+  font-size: 9px;
+  font-weight: 650;
+}
+.media-chip-actions .media-chip-delete:hover {
+  border-color: #dfaab5;
+  background: #fff1f3;
+}
+.media-chip-actions button[aria-label^="Detach"] {
+  border-radius: 6px;
+  background: #f6f7fb;
+}
+
+
+.forensics-cancel-button {
+  justify-self: start;
+  min-height: 31px;
+  padding: 0 10px;
+  border: 1px solid #e4e7ef;
+  border-radius: 7px;
+  background: #fff;
+  color: #69738b;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 650;
+}
+.forensics-cancel-button:hover:not(:disabled) {
+  border-color: #c7c3ef;
+  background: #faf9ff;
+  color: #5144d2;
+}
+.forensics-cancel-pending {
+  color: #8a6b35 !important;
+}

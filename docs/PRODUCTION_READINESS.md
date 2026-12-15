@@ -2,7 +2,9 @@
 
 ## Current state
 
-The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. The repository now includes an asynchronous FFprobe service and AppDeploy-side job/report integration, but these source changes have not been deployed and the worker is not yet hosted or configured. It is a single-service queue, not a horizontally scaled worker fleet.
+The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. The repository now includes an asynchronous FFprobe service, AppDeploy-side job/report integration, automatic source-retention queue and cron, a Railway runbook, an optional single-replica Kubernetes worker baseline, PR DevSecOps gates and a tag-triggered worker image release pipeline. These source changes have not been deployed, no worker image has been released, and no Railway worker or Kubernetes cluster has been provisioned. The container runs Uvicorn and FFprobe as UID 10001. It is a single-service queue, not a horizontally scaled worker fleet. The [platform engineering blueprint](PLATFORM_ENGINEERING_BLUEPRINT.md) defines the staged UI, API, data, cloud, CI/CD, DevSecOps, network and operations plan.
+
+The worker container also includes a standard-library backup/verify/restore CLI for consistent SQLite queue snapshots and callback-recovery reports. Automated tests cover safe restore and archive validation. This is an operator-run procedure only: no recurring cloud backup job, encrypted off-site destination or scheduled restore drill has been configured. See [the worker backup and recovery runbook](WORKER_BACKUP_RECOVERY.md).
 
 ## Release gates
 
@@ -12,7 +14,7 @@ The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authentic
 - Preserve immutable originals; store all transformations as derived artifacts.
 - Quarantine suspicious files and enforce per-file/account/tenant/global quotas.
 - Implement user-controlled retention and verifiable deletion.
-- Add an automated expiry/cleanup job for staged originals that are never scanned or whose cleanup remains pending; user-requested deletion is currently the guaranteed cleanup path.
+- Repository source now includes an hourly AppDeploy cron, a dedicated retention queue and bounded cleanup retries. It expires unscanned staged originals 7 days after the last accepted upload chunk (or scan start), removes source chunks after terminal jobs and blocks expired active jobs or stale upload sessions before storage deletion. It also retains worker-local callback reports for 7 days and terminal queue rows for 30 days. This is not live until the AppDeploy snapshot is redeployed with cron.json; no live worker/storage integration test has been run. User deletion remains the only path that deletes the private report.
 
 ### Container and stream parsing
 - Run pinned FFmpeg/FFprobe and MediaInfo builds in a sandbox.
@@ -23,7 +25,7 @@ The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authentic
 
 ### >5 GB processing
 - Configure dedicated object storage and direct resumable/multipart upload with short-lived scoped access.
-- Host the repository's FastAPI/FFprobe worker service with persistent storage, secure secrets, health monitoring and bounded resources; do not decode/transcode multigigabyte files in a short serverless handler.
+- Host the repository's FastAPI/FFprobe worker service with persistent storage, secure secrets, health monitoring and bounded resources; do not decode/transcode multigigabyte files in a short serverless handler. The Railway runbook specifies a 5 GB mounted volume, 2 GB RAM, 2 vCPU and a non-root runtime after volume initialization.
 - Segment by timestamps or safe stream-copy boundaries; preserve source offsets and record each transformation.
 - Keep every AI-provider segment below the provider per-input cap. Gemini Cloud Storage video inputs are currently capped below 2 GiB per file.
 - Analyse segments independently, persist checkpoints and partial results, retry only failed work, then merge with stable global timestamps and overlap de-duplication.
@@ -53,3 +55,8 @@ The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authentic
 ## Cost and reliability
 
 Large storage, CPU/GPU worker time, egress and AI inference are not inherently free. Introduce per-tenant budgets, maximum runtimes, user-visible estimates and hard spend controls before public launch. No SLO or certification should be claimed before evidence supports it.
+
+
+## Platform-wide delivery contract
+
+Use [the full-stack platform engineering blueprint](PLATFORM_ENGINEERING_BLUEPRINT.md) as the implementation roadmap and release gate. It separates current AppDeploy ownership from the optional worker runtime, defines non-destructive media UX acceptance tests, the future database model, DevSecOps/CI/CD controls, network boundaries, Kubernetes adoption gates and staged release sequencing.

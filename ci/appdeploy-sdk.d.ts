@@ -28,6 +28,11 @@ declare module "@appdeploy/sdk" {
       ids: string[],
       options?: { consistent?: boolean }
     ): Promise<Array<T | null>>;
+    list<T = Record<string, unknown>>(
+      table: string,
+      options?: { limit?: number; nextToken?: string; appdeploy_system_id?: boolean }
+    ): Promise<{ items: Array<T & { id: string; __appdeploy_ddb_id?: string }>; nextToken?: string }>;
+    delete(table: string, ids: string[]): Promise<boolean[]>;
     tx: {
       add(table: string, records: Array<Record<string, unknown>>): DbOperation<Array<string | null>>;
       update(
@@ -39,6 +44,7 @@ declare module "@appdeploy/sdk" {
         }>,
         options?: { patch?: boolean }
       ): DbOperation<boolean[]>;
+      delete(table: string, ids: string[]): DbOperation<boolean[]>;
     };
     transact<const T extends readonly DbOperation<unknown>[]>(
       operations: T

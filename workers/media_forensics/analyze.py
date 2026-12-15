@@ -14,9 +14,10 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ENCRYPTION_MARKERS = (
     "encv",
@@ -35,30 +36,106 @@ class MediaInspectionError(RuntimeError):
     """Raised when the input cannot be safely inventoried."""
 
 
-def sha256_file(path: Path, block_size: int = 8 * 1024 * 1024) -> str:
-    """Hash a file without loading the whole file into memory."""
+class MediaInspectionCancelled(MediaInspectionError):
+    """Raised when the caller explicitly cancels a running inspection."""
+
+
+def _raise_if_cancelled(cancel_check: Callable[[], bool] | None = None) -> None:
+    if cancel_check is None:
+        return
+    try:
+        cancelled = cancel_check()
+    except Exception as exc:
+        raise MediaInspectionError("The cancellation state could not be verified.") from exc
+    if cancelled:
+        raise MediaInspectionCancelled("Media inspection was cancelled.")
+
+
+def sha256_file(
+    path: Path,
+    block_size: int = 8 * 1024 * 1024,
+    cancel_check: Callable[[], bool] | None = None,
+) -> str:
+    """Hash a file without loading it all into memory; stop between blocks on cancellation."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         while True:
+            _raise_if_cancelled(cancel_check)
             block = handle.read(block_size)
             if not block:
                 break
             digest.update(block)
+    _raise_if_cancelled(cancel_check)
     return digest.hexdigest()
 
 
-def get_ffprobe_version(ffprobe_bin: str, timeout_seconds: int) -> str:
+def _stop_process(process: subprocess.Popen[str]) -> None:
+    """Terminate FFprobe and always drain its pipes, tolerating an exit race."""
+    if process.poll() is not None:
+        process.communicate()
+        return
     try:
-        result = subprocess.run(
-            [ffprobe_bin, "-version"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise MediaInspectionError(f"Could not execute FFprobe: {exc}") from exc
+        process.terminate()
+    except ProcessLookupError:
+        pass
+    try:
+        process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        process.communicate()
 
+
+def _run_cancellable_process(
+    command: list[str],
+    timeout_seconds: int,
+    cancel_check: Callable[[], bool] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a child process while polling cancellation and enforcing a hard timeout."""
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError as exc:
+        raise MediaInspectionError(f"Could not execute media inspection tool: {exc}") from exc
+
+    started = time.monotonic()
+    while True:
+        try:
+            _raise_if_cancelled(cancel_check)
+        except BaseException:
+            # Any failure to establish cancellation state must stop parsing;
+            # do not leave FFprobe running without an owner.
+            _stop_process(process)
+            raise
+
+        remaining = timeout_seconds - (time.monotonic() - started)
+        if remaining <= 0:
+            _stop_process(process)
+            raise MediaInspectionError(
+                f"Media inspection exceeded the {timeout_seconds}-second timeout."
+            )
+
+        try:
+            stdout, stderr = process.communicate(timeout=min(0.2, remaining))
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def get_ffprobe_version(
+    ffprobe_bin: str,
+    timeout_seconds: int,
+    cancel_check: Callable[[], bool] | None = None,
+) -> str:
+    result = _run_cancellable_process(
+        [ffprobe_bin, "-version"], timeout_seconds, cancel_check,
+    )
     if result.returncode != 0:
         detail = result.stderr.strip()[:500]
         raise MediaInspectionError(f"FFprobe version check failed: {detail}")
@@ -69,9 +146,10 @@ def run_ffprobe(
     path: Path,
     ffprobe_bin: str = "ffprobe",
     timeout_seconds: int = 120,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Collect format, stream, chapter and program metadata as JSON."""
-    version = get_ffprobe_version(ffprobe_bin, timeout_seconds)
+    """Collect format, stream, chapter and program metadata as JSON; support active cancellation."""
+    version = get_ffprobe_version(ffprobe_bin, timeout_seconds, cancel_check)
     command = [
         ffprobe_bin,
         "-hide_banner",
@@ -86,21 +164,7 @@ def run_ffprobe(
         str(path),
     ]
 
-    try:
-        result = subprocess.run(
-            command,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise MediaInspectionError(
-            f"FFprobe exceeded the {timeout_seconds}-second timeout."
-        ) from exc
-    except OSError as exc:
-        raise MediaInspectionError(f"Could not execute FFprobe: {exc}") from exc
-
+    result = _run_cancellable_process(command, timeout_seconds, cancel_check)
     if result.returncode != 0:
         detail = result.stderr.strip()[:1500] or "No diagnostic text returned."
         raise MediaInspectionError(f"FFprobe could not inspect the file: {detail}")
@@ -261,7 +325,9 @@ def inspect_media(
     path: Path,
     ffprobe_bin: str = "ffprobe",
     timeout_seconds: int = 120,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
+    _raise_if_cancelled(cancel_check)
     if not path.exists():
         raise MediaInspectionError("Input file does not exist.")
     if not path.is_file():
@@ -269,13 +335,14 @@ def inspect_media(
     if path.stat().st_size <= 0:
         raise MediaInspectionError("Input file is empty.")
 
-    hash_before = sha256_file(path)
+    hash_before = sha256_file(path, cancel_check=cancel_check)
     probe_result = run_ffprobe(
         path=path,
         ffprobe_bin=ffprobe_bin,
         timeout_seconds=timeout_seconds,
+        cancel_check=cancel_check,
     )
-    hash_after = sha256_file(path)
+    hash_after = sha256_file(path, cancel_check=cancel_check)
     return build_report(
         path,
         probe_result,
