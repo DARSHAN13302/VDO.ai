@@ -90,7 +90,7 @@ It prompts for:
 - A worker DNS hostname, recommended as <VM_PUBLIC_IP>.sslip.io (this free dynamic DNS name resolves to the IP; no domain purchase is needed).
 - Your trusted SSH source CIDR, for example 203.0.113.42/32. Use the same CIDR in the OCI NSG.
 - The exact ARM64 GHCR image digest from the release summary.
-- A high-entropy secret of at least 32 characters. Enter the same value that will be stored as MEDIA_WORKER_SHARED_SECRET in AppDeploy. The installer does not print the secret and stores it in /opt/vdoai-worker/.env with mode 0600.
+- A high-entropy hexadecimal secret. Before connecting to the VM, generate one on your own computer with `openssl rand -hex 32` (or `python -c "import secrets; print(secrets.token_hex(32))"`). Enter the same 64-character value that will later be stored as MEDIA_WORKER_SHARED_SECRET in AppDeploy. The installer masks the input, never prints it, accepts only 64-128 hexadecimal characters and stores it in /opt/vdoai-worker/.env with mode 0600. Never paste the secret into chat or commit it.
 
 The installer:
 
