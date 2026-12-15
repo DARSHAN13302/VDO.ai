@@ -11,7 +11,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -51,6 +51,9 @@ class Settings:
     ))
     poll_seconds: float = 0.5
     callback_attempts: int = 4
+    report_retention_seconds: int = field(default_factory=lambda: max(3600, int(os.environ.get("VDOAI_CALLBACK_REPORT_RETENTION_SECONDS", str(7 * 86400)))))
+    terminal_job_retention_seconds: int = field(default_factory=lambda: max(3600, int(os.environ.get("VDOAI_TERMINAL_JOB_RETENTION_SECONDS", str(30 * 86400)))))
+    retention_interval_seconds: float = 3600.0
 
 
 class JobCreate(BaseModel):
@@ -183,6 +186,41 @@ class JobStore:
         with self._connect() as db:
             row = db.execute("SELECT cancel_requested,status FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             return bool(row and (row["cancel_requested"] or row["status"] == "cancelled"))
+
+    def cleanup_expired(self, *, report_retention_seconds: int, terminal_job_retention_seconds: int,
+                        now: datetime | None = None) -> dict[str, int]:
+        """Bound local report and queue retention without removing active work."""
+        current = now or datetime.now(timezone.utc)
+        report_cutoff = (current - timedelta(seconds=report_retention_seconds)).isoformat()
+        terminal_cutoff = (current - timedelta(seconds=terminal_job_retention_seconds)).isoformat()
+        callback_expired: list[str] = []
+        terminal_pruned: list[str] = []
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT job_id FROM jobs WHERE status='callback_failed' AND updated_at < ?",
+                (report_cutoff,),
+            ).fetchall()
+            callback_expired = [str(row["job_id"]) for row in rows]
+            for job_id in callback_expired:
+                db.execute(
+                    "UPDATE jobs SET status='callback_expired',stage='callback_expired',"
+                    "error_code='callback_retention_expired',updated_at=? WHERE job_id=? AND status='callback_failed'",
+                    (current.isoformat(), job_id),
+                )
+            rows = db.execute(
+                "SELECT job_id FROM jobs WHERE status IN ('completed','failed','cancelled','expired','callback_expired') AND updated_at < ?",
+                (terminal_cutoff,),
+            ).fetchall()
+            terminal_pruned = [str(row["job_id"]) for row in rows]
+            if terminal_pruned:
+                db.executemany("DELETE FROM jobs WHERE job_id=?", [(job_id,) for job_id in terminal_pruned])
+        for job_id in callback_expired + terminal_pruned:
+            report_path = self.data_dir / "reports" / (job_id + ".json")
+            try:
+                report_path.unlink(missing_ok=True)
+            except OSError:
+                LOG.warning("Could not remove expired local report for job %s", job_id)
+        return {"callback_reports_expired": len(callback_expired), "terminal_jobs_pruned": len(terminal_pruned)}
 
 
 def validate_gateway_url(value: str, allowed_hosts: frozenset[str]) -> str:
@@ -461,6 +499,20 @@ def _worker_loop(stop: threading.Event, store: JobStore, runner: ForensicsRunner
             runner.process(job)
 
 
+def _retention_loop(stop: threading.Event, store: JobStore, settings: Settings) -> None:
+    while not stop.is_set():
+        try:
+            counts = store.cleanup_expired(
+                report_retention_seconds=settings.report_retention_seconds,
+                terminal_job_retention_seconds=settings.terminal_job_retention_seconds,
+            )
+            if counts["callback_reports_expired"] or counts["terminal_jobs_pruned"]:
+                LOG.info("Local retention sweep completed: %s", counts)
+        except Exception:
+            LOG.exception("Local retention sweep failed; it will retry on the next interval")
+        stop.wait(settings.retention_interval_seconds)
+
+
 def create_app(settings: Settings | None = None, *, inspector: Callable[..., dict[str, Any]] = inspect_media,
                transport: httpx.BaseTransport | None = None, start_worker: bool = True) -> FastAPI:
     configuration = settings or Settings(shared_secret=os.environ.get("VDOAI_WORKER_SHARED_SECRET", ""))
@@ -468,19 +520,26 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
     runner = ForensicsRunner(configuration, store, inspector=inspector, transport=transport)
     stop = threading.Event()
     thread: threading.Thread | None = None
+    retention_thread: threading.Thread | None = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal thread
+        nonlocal thread, retention_thread
         if start_worker:
             thread = threading.Thread(target=_worker_loop,
                 args=(stop, store, runner, configuration.poll_seconds),
                 daemon=True, name="vdoai-forensics-queue")
+            retention_thread = threading.Thread(target=_retention_loop,
+                args=(stop, store, configuration),
+                daemon=True, name="vdoai-forensics-retention")
             thread.start()
+            retention_thread.start()
         yield
         stop.set()
         if thread:
             thread.join(timeout=10)
+        if retention_thread:
+            retention_thread.join(timeout=10)
 
     app = FastAPI(title="VDO.ai Media Forensics Worker", version="1.0.0",
         docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
