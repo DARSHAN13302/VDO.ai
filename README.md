@@ -77,10 +77,12 @@ See [the worker README](workers/media_forensics/README.md) for Docker instructio
 
 ## Local development
 
-1. Install Node.js 20.19+ or 22.12+ and a compatible package manager.
-2. Run `npm install`.
+1. Install Node.js 22.16.0 (or a compatible Node.js 22.12+ runtime).
+2. Run `npm ci` to install the exact reviewed dependency tree from `package-lock.json`.
 3. Run `npm run dev`.
 4. Run `npm run build` before a release.
+
+Dependency updates must be intentional: change the dependency in `package.json`, regenerate `package-lock.json` with npm, review both diffs, run the dependency audit and build, then commit both files together. CI does not create or refresh lockfiles.
 
 Never commit provider credentials, access tokens, user media, local environment files or build output.
 
