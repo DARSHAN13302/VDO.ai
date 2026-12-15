@@ -6,7 +6,10 @@ on:
       - "workers/media_forensics/**"
       - "workers/media_forensics_service/**"
       - "workers/perspective_engine/**"
+      - "infra/oracle-cloud/**"
+      - "scripts/oracle/**"
       - ".github/workflows/media-worker-tests.yml"
+      - ".github/workflows/oracle-worker-image-release.yml"
   pull_request:
     paths:
       - "workers/media_forensics/**"
@@ -27,6 +30,19 @@ jobs:
         uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
+      - name: Validate Oracle worker installer syntax
+        run: bash -n scripts/oracle/install-worker.sh
+      - name: Validate Oracle Docker Compose configuration
+        shell: bash
+        run: |
+          env_file="$RUNNER_TEMP/vdoai-oracle-worker.env"
+          printf '%s\n' \
+            'VDOAI_WORKER_IMAGE=ghcr.io/darshan13302/vdoai-media-forensics@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+            'VDOAI_WORKER_SHARED_SECRET=ci-only-placeholder-not-a-real-secret' > "$env_file"
+          cp "$env_file" infra/oracle-cloud/.env
+          cleanup() { rm -f infra/oracle-cloud/.env "$env_file"; }
+          trap cleanup EXIT
+          docker compose --env-file "$env_file" -f infra/oracle-cloud/worker.compose.yaml config --quiet
       - name: Run media-forensics CLI tests
         run: python -m unittest discover -s workers/media_forensics -v
       - name: Install async worker dependencies
