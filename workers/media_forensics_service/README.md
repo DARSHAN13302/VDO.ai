@@ -26,7 +26,7 @@ All /v1 routes require Authorization: Bearer VDOAI_WORKER_SHARED_SECRET. The que
 - POST /v1/jobs/{job_id}/retry-callback — retry delivery of a saved success report or sanitized failure result without rerunning FFprobe.
 - DELETE /v1/jobs/{job_id} — cancel queued work or request cancellation of running work.
 
-The backend-to-worker job request includes a list of expected chunk SHA-256 values, file length, MIME type, original file name, and two HTTPS callback URLs. The worker authenticates its callbacks using the same shared secret. Callback and source-gateway hostnames are allowlisted. If report delivery fails after inspection, the worker retains the completed report on its persistent volume and the retry-callback endpoint redelivers it. Failed inspections retain their sanitized failure code for callback retry. Keep the worker's /data volume persistent; an ephemeral filesystem breaks this recovery path.
+The backend-to-worker job request includes a list of expected chunk SHA-256 values, file length, MIME type, original file name, and two HTTPS callback URLs. For the worker queue and callback-recovery report backup procedure, see [the worker backup and recovery runbook](../../docs/WORKER_BACKUP_RECOVERY.md). The worker authenticates its callbacks using the same shared secret. Callback and source-gateway hostnames are allowlisted. If report delivery fails after inspection, the worker retains the completed report on its persistent volume and the retry-callback endpoint redelivers it. Failed inspections retain their sanitized failure code for callback retry. Keep the worker's /data volume persistent; an ephemeral filesystem breaks this recovery path.
 
 ## Run locally with Docker
 
