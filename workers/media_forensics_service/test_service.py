@@ -316,7 +316,7 @@ class WorkerServiceTests(unittest.TestCase):
                 return httpx.Response(200, json={"stored": True})
             return httpx.Response(404)
 
-        def failing_inspector(path: Path, timeout_seconds: int = 10) -> dict:
+        def failing_inspector(path: Path, timeout_seconds: int = 10, cancel_check=None) -> dict:
             raise RuntimeError("ffprobe_failed")
 
         store = JobStore(self.data_dir)
