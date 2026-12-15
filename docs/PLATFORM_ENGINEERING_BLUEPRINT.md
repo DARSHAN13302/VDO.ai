@@ -60,7 +60,7 @@ The AppDeploy-hosted frontend and API are not being moved into Kubernetes by the
 
 The UI must make the lifecycle of media explicit and prevent accidental data loss.
 
-- Distinguish **detach from this conversation**, **start a new chat**, **sign out**, and **delete uploaded media permanently**. Detach, new chat and sign out must never call the destructive deletion endpoint.
+- Distinguish **detach from this conversation**, **start a new chat**, **sign out**, **cancel scan**, and **delete uploaded media permanently**. Detach, new chat, sign out and cancel scan must never call the destructive media-deletion endpoint.
 - Permanent deletion requires a confirmation dialog that lists affected provider media, staged originals, forensic reports and related job state. Keep the media attached if deletion cannot be confirmed.
 - Display upload and processing states separately: selected, uploading, upload complete, queued, downloading, inspecting, publishing, completed, retryable failure, cancelled and expired.
 - Never show a completed result until the server has committed the report and its ownership check has passed.
@@ -76,7 +76,8 @@ The UI must make the lifecycle of media explicit and prevent accidental data los
 2. Starting a new chat does not call media deletion.
 3. Signing out does not delete provider media, original chunks or reports.
 4. Cancelling a delete confirmation leaves all data intact.
-5. Confirming deletion requests cancellation of an active FFprobe job before source objects and reports are removed.
+5. Cancel scan stops queued/running FFprobe work without deleting the uploaded provider copy or already-committed account report.
+6. Confirming permanent deletion requests cancellation of an active FFprobe job before source objects and reports are removed.
 6. A failed deletion leaves the UI attached and shows a truthful recovery message.
 6. A retryable queue-full response preserves the file, prompt and user preferences.
 7. A completed analysis remains visible after refresh and a new login by the same account.
