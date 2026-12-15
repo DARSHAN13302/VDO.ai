@@ -1,4 +1,5 @@
 import {buildPerspectivePlan,type PerspectiveFocus} from './perspective-planner.mjs';
+import { decideForensicsSourceCleanup, isExpectedForensicsSourcePrefix } from './forensics-retention.mjs';
 import {
   ai,
   db,
@@ -50,6 +51,17 @@ type ForensicsJobRecord = {
   errorCode?: string;
   sourceCleanupStatus?: string;
 };
+type ForensicsRetentionRecord = {
+  id: string;
+  type: 'forensics_retention_item';
+  assetId: string;
+  ownerId: string;
+  sourceStoragePrefix: string;
+  createdAt: string;
+  expiresAt: string;
+  attempts?: number;
+};
+type ForensicsRetentionCheckpoint = { id: string; type: 'control'; nextToken?: string; updatedAt?: string };
 type ForensicsResultBody = {
   jobId?: string;
   status?: string;
@@ -110,6 +122,11 @@ const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 2 * 1024 * 1024;
 const MAX_MEDIA_UPLOAD_BYTES = 1536 * 1024 * 1024;
 const MAX_MEDIA_CHUNK_BYTES = 3 * 1024 * 1024;
+const FORENSICS_RETENTION_TABLE = 'vdoai_forensics_retention_queue';
+const FORENSICS_RETENTION_CHECKPOINT_ID = 'vdoai_retention_checkpoint';
+const FORENSICS_SOURCE_RETENTION_DAYS = 7;
+const FORENSICS_RETENTION_PAGE_SIZE = 50;
+const FORENSICS_MAX_CHUNKS = Math.ceil(MAX_MEDIA_UPLOAD_BYTES / MAX_MEDIA_CHUNK_BYTES);
 const MEDIA_MODEL = 'gemini-3.8-flash';
 
 function decodedSize(base64: string): number {
@@ -277,6 +294,146 @@ function expectedChunkLength(totalBytes: number, index: number): number {
 function isActiveForensicsStatus(status: string): boolean {
   return ['queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed'].includes(status);
 }
+
+export const cleanupForensicsRetentionHandler = async (event: {
+  type: 'cron'; name: string; invocationId: string; payload?: Record<string, unknown>;
+  scheduledTime: string; invokedTime: string;
+}) => {
+  const now = new Date();
+  const nowIso = now.toISOString();
+  let processed = 0;
+  let cleaned = 0;
+  let failed = 0;
+  try {
+    // The dedicated queue contains only assets whose originals were staged for FFprobe.
+    await db.tx.add(FORENSICS_RETENTION_TABLE, [{
+      id: FORENSICS_RETENTION_CHECKPOINT_ID, type: 'control', updatedAt: nowIso,
+    }]);
+    const [checkpoint] = await db.get<ForensicsRetentionCheckpoint>(
+      FORENSICS_RETENTION_TABLE, [FORENSICS_RETENTION_CHECKPOINT_ID], { consistent: true },
+    );
+    const page = await db.list<Record<string, unknown>>(FORENSICS_RETENTION_TABLE, {
+      limit: FORENSICS_RETENTION_PAGE_SIZE,
+      ...(checkpoint?.nextToken ? { nextToken: checkpoint.nextToken } : {}),
+      appdeploy_system_id: true,
+    });
+    const workerConfig = await readForensicsWorkerConfig();
+
+    for (const raw of page.items) {
+      if (raw.type !== 'forensics_retention_item') continue;
+      const item = raw as unknown as ForensicsRetentionRecord & { __appdeploy_ddb_id: string };
+      if (!item.assetId || !item.ownerId || !item.__appdeploy_ddb_id) continue;
+      processed += 1;
+      try {
+        const [asset] = await db.get<MediaAssetRecord>('media_usage', [item.assetId], { consistent: true });
+        const jobId = asset?.forensicsJobId || '';
+        const [job] = jobId
+          ? await db.get<ForensicsJobRecord>('media_usage', [jobId], { consistent: true })
+          : [null];
+        const decision = decideForensicsSourceCleanup({
+          assetStatus: asset?.status || '',
+          jobStatus: job?.status || '',
+          expiresAt: item.expiresAt,
+          now: now.getTime(),
+        });
+        if (!decision.cleanup) continue;
+
+        const sourcePrefix = item.sourceStoragePrefix;
+        if (!isExpectedForensicsSourcePrefix(sourcePrefix, item.assetId)) {
+          throw new Error('retention_source_prefix_invalid');
+        }
+
+        // An expired active job is first made unavailable to the source gateway, then cancelled best-effort.
+        const expireActiveJob = Boolean(decision.expireActiveJob && job && job.ownerId === item.ownerId && job.assetId === item.assetId);
+        if (expireActiveJob && workerConfig) {
+          await fetchTimed(workerConfig.workerUrl + '/v1/jobs/' + encodeURIComponent(job!.jobId), {
+            method: 'DELETE',
+            headers: { Authorization: 'Bearer ' + workerConfig.sharedSecret },
+          }, 12000).catch(() => null);
+        }
+
+        const listed = await storage.list({ prefix: sourcePrefix + '/', limit: FORENSICS_MAX_CHUNKS + 1 });
+        if (listed.nextToken || listed.paths.length > FORENSICS_MAX_CHUNKS) {
+          throw new Error('retention_source_object_limit_exceeded');
+        }
+        const paths = listed.paths.filter(path => path.startsWith(sourcePrefix + '/'));
+        if (paths.length !== listed.paths.length) throw new Error('retention_source_path_mismatch');
+        if (paths.length) {
+          const deleted = await storage.delete(paths);
+          if (deleted.length !== paths.length || deleted.some(value => value !== true)) {
+            throw new Error('retention_storage_delete_incomplete');
+          }
+        }
+
+        const cleanedAt = new Date().toISOString();
+        const operations = [] as ReturnType<typeof db.tx.delete>[];
+        if (asset && asset.ownerId === item.ownerId && asset.assetId === item.assetId
+          && asset.sourceStoragePrefix === sourcePrefix) {
+          const assetRecord: Record<string, unknown> = {
+            sourceStoragePrefix: undefined,
+            sourceStoredOffset: undefined,
+            sourceChunkCount: undefined,
+            sourceChunkHashes: undefined,
+            sourceRetentionStatus: decision.reason,
+            updatedAt: cleanedAt,
+          };
+          if (expireActiveJob) assetRecord.forensicsStatus = 'expired';
+          operations.push(db.tx.update('media_usage', [{
+            id: item.assetId, record: assetRecord,
+            if: { ownerId: item.ownerId, type: 'media_asset', sourceStoragePrefix: sourcePrefix },
+          }], { patch: true }));
+        } else if (asset && expireActiveJob && asset.ownerId === item.ownerId && asset.assetId === item.assetId) {
+          operations.push(db.tx.update('media_usage', [{
+            id: item.assetId,
+            record: { forensicsStatus: 'expired', sourceRetentionStatus: decision.reason, updatedAt: cleanedAt },
+            if: { ownerId: item.ownerId, type: 'media_asset' },
+          }], { patch: true }));
+        }
+        if (job && job.ownerId === item.ownerId && job.assetId === item.assetId) {
+          const jobRecord: Record<string, unknown> = {
+            sourceStoragePrefix: undefined,
+            chunkSha256: undefined,
+            sourceCleanupStatus: 'completed',
+            sourceCleanupAt: cleanedAt,
+            updatedAt: cleanedAt,
+          };
+          if (expireActiveJob) {
+            jobRecord.status = 'expired';
+            jobRecord.stage = 'expired';
+            jobRecord.errorCode = 'source_retention_expired';
+          }
+          operations.push(db.tx.update('media_usage', [{
+            id: job.jobId, record: jobRecord,
+            if: { ownerId: item.ownerId, assetId: item.assetId, status: job.status },
+          }], { patch: true }));
+        }
+        operations.push(db.tx.delete(FORENSICS_RETENTION_TABLE, [item.__appdeploy_ddb_id]));
+        await db.transact(operations);
+        cleaned += 1;
+      } catch (cleanupError) {
+        failed += 1;
+        const code = cleanupError instanceof Error && /^[a-z0-9_]{1,80}$/.test(cleanupError.message)
+          ? cleanupError.message : 'retention_cleanup_failed';
+        await db.tx.update(FORENSICS_RETENTION_TABLE, [{
+          id: item.__appdeploy_ddb_id,
+          record: { attempts: Number(item.attempts || 0) + 1, lastCleanupAttemptAt: new Date().toISOString(), lastCleanupError: code },
+          if: { ownerId: item.ownerId, assetId: item.assetId },
+        }], { patch: true }).catch(() => []);
+      }
+    }
+
+    await db.tx.update(FORENSICS_RETENTION_TABLE, [{
+      id: FORENSICS_RETENTION_CHECKPOINT_ID,
+      record: { nextToken: page.nextToken, updatedAt: new Date().toISOString(), lastProcessedCount: processed, lastCleanedCount: cleaned, lastFailedCount: failed },
+      if: { type: 'control' },
+    }], { patch: true });
+    console.info('VDO.ai staged-source retention sweep', { invocationId: event.invocationId, processed, cleaned, failed });
+  } catch {
+    // Keep the cron invocation bounded and retry the same queue page on the next schedule.
+    console.error('VDO.ai staged-source retention sweep failed before checkpoint advancement.');
+  }
+  return { statusCode: 200 };
+};
 
 function buildForensicsContext(asset: MediaAssetRecord): string {
   if (asset.forensicsStatus === 'completed' && asset.forensicsSummary) {
