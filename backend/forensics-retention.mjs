@@ -1,4 +1,4 @@
-const ACTIVE_SOURCE_STATUSES = new Set(['queued', 'running', 'downloading', 'inspecting', 'publishing']);
+const ACTIVE_SOURCE_STATUSES = new Set(['queued', 'running', 'downloading', 'inspecting', 'publishing', 'cancel_requested']);
 const TERMINAL_SOURCE_STATUSES = new Set(['completed', 'failed', 'cancelled', 'callback_failed', 'expired']);
 
 /** Decide whether staged originals can be deleted without interrupting useful processing. */
