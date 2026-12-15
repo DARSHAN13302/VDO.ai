@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 from app import ForensicsRunner, JobStore, QueueCapacityError, Settings, create_app, _worker_loop
+from analyze import MediaInspectionCancelled
 
 SECRET = "vdoai-test-secret-that-is-at-least-32-bytes"
 JOB_ID = "forensics_11111111111111111111111111111111"
@@ -19,7 +20,7 @@ CALLBACK = "https://api-v2.appdeploy.ai/app/test/api/internal/forensics/result"
 CHUNK = b"small deterministic test media"
 
 
-def fake_report(path: Path, timeout_seconds: int = 10) -> dict:
+def fake_report(path: Path, timeout_seconds: int = 10, cancel_check=None) -> dict:
     data = path.read_bytes()
     return {
         "schema_version": "1.0", "product": "VDO.ai",
@@ -343,6 +344,71 @@ class WorkerServiceTests(unittest.TestCase):
         store.enqueue(self.payload())
         self.assertEqual(store.request_cancel(JOB_ID), "cancelled")
         self.assertEqual(store.get(JOB_ID)["status"], "cancelled")
+
+    def test_cancel_during_inspection_stops_job_without_publishing_a_report(self):
+        callbacks = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/source-chunk"):
+                return httpx.Response(200, json={
+                    "chunkIndex": 0, "sizeBytes": len(CHUNK),
+                    "sha256": hashlib.sha256(CHUNK).hexdigest(),
+                    "downloadUrl": "https://objects.example.com/chunk-0",
+                })
+            if request.url.host == "objects.example.com":
+                return httpx.Response(200, content=CHUNK)
+            if request.url.path.endswith("/result"):
+                callbacks.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(200, json={"stored": True})
+            return httpx.Response(404)
+
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        job = store.claim_next()
+
+        def cancelling_inspector(path: Path, timeout_seconds: int = 10, cancel_check=None):
+            self.assertTrue(path.is_file())
+            self.assertEqual(store.request_cancel(JOB_ID), "cancel_requested")
+            self.assertTrue(cancel_check and cancel_check())
+            raise MediaInspectionCancelled("cancelled during FFprobe")
+
+        runner = ForensicsRunner(
+            self.settings, store, inspector=cancelling_inspector,
+            transport=httpx.MockTransport(handler),
+        )
+        runner.process(job)
+
+        saved = store.get(JOB_ID)
+        self.assertEqual(saved["status"], "cancelled")
+        self.assertEqual(callbacks, [])
+        self.assertFalse((self.data_dir / "work" / (JOB_ID + ".media")).exists())
+        self.assertFalse((self.data_dir / "reports" / (JOB_ID + ".json")).exists())
+
+    def test_cancel_callback_failed_job_removes_local_recovery_report(self):
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        store.update(JOB_ID, status="callback_failed", stage="callback_failed",
+                     error_code="result_callback_failed")
+        report_path = self.data_dir / "reports" / (JOB_ID + ".json")
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text("{}", encoding="utf-8")
+
+        self.assertEqual(store.request_cancel(JOB_ID), "cancelled")
+        self.assertTrue(store.is_cancelled(JOB_ID))
+        self.assertEqual(store.get(JOB_ID)["status"], "cancelled")
+        self.assertFalse(report_path.exists())
+
+    def test_status_reports_cancel_requested_for_running_job(self):
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        store.claim_next()
+        self.assertEqual(store.request_cancel(JOB_ID), "cancel_requested")
+        app = create_app(self.settings, start_worker=False)
+        with TestClient(app) as client:
+            response = client.get("/v1/jobs/" + JOB_ID,
+                headers={"Authorization": "Bearer " + SECRET})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "cancel_requested")
 
 
     def test_callback_failed_report_is_removed_after_seven_day_default_window(self):
