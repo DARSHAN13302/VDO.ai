@@ -384,6 +384,25 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertFalse((self.data_dir / "work" / (JOB_ID + ".media")).exists())
         self.assertFalse((self.data_dir / "reports" / (JOB_ID + ".json")).exists())
 
+    def test_failure_callback_retries_stop_when_job_is_cancelled(self):
+        callback_calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            callback_calls.append(request)
+            return httpx.Response(503)
+
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        store.claim_next()
+        self.assertEqual(store.request_cancel(JOB_ID), "cancel_requested")
+        runner = ForensicsRunner(
+            self.settings, store, inspector=fake_report,
+            transport=httpx.MockTransport(handler),
+        )
+        runner._publish_failure(self.payload(), "media_inspection_failed")
+        self.assertEqual(callback_calls, [])
+        self.assertEqual(store.get(JOB_ID)["status"], "cancelled")
+
     def test_cancel_callback_failed_job_removes_local_recovery_report(self):
         store = JobStore(self.data_dir)
         store.enqueue(self.payload())
