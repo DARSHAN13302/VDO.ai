@@ -274,6 +274,7 @@ export default function App() {
     const [geminiConfigured, setGeminiConfigured] = useState(false);
     const [forensicsConfigured, setForensicsConfigured] = useState(false);
     const [forensicsStarting, setForensicsStarting] = useState(false);
+    const [forensicsCanceling, setForensicsCanceling] = useState(false);
     const [forensicsJob, setForensicsJob] = useState<ForensicsJobState | null>(null);
     const [forensicsError, setForensicsError] = useState('');
     const [showDeleteMediaConfirm, setShowDeleteMediaConfirm] = useState(false);
@@ -413,6 +414,28 @@ export default function App() {
         setForensicsJob(next);
         setForensicsError('');
         return next;
+    }
+
+    async function cancelForensics() {
+        const current = media;
+        if (!current?.assetId || !forensicsJob?.jobId || forensicsCanceling || !user) return;
+        setForensicsCanceling(true);
+        setForensicsError('');
+        try {
+            const response = await api.post('/api/media/forensics/cancel', { assetId: current.assetId });
+            const status = typeof response.data?.status === 'string' ? response.data.status : 'cancel_requested';
+            setForensicsJob(previous => previous?.jobId === forensicsJob.jobId
+                ? { ...previous, status, stage: status }
+                : previous);
+            setNotice(status === 'cancelled'
+                ? 'FFprobe scan cancelled. Your uploaded media and account reports were not deleted.'
+                : 'Cancellation requested. FFprobe is stopping; your uploaded media remains in your account.');
+            await refreshForensicsStatus(current.assetId);
+        } catch (err) {
+            setForensicsError(getUserFacingError(err, 'The scan could not be cancelled yet. Refresh status and retry.'));
+        } finally {
+            setForensicsCanceling(false);
+        }
     }
 
     async function startForensics() {
@@ -1142,6 +1165,17 @@ export default function App() {
                                                 </div>
                                                 <progress max={100} value={forensicsJob.progressPercent || 0} />
                                                 <small>{Math.round(forensicsJob.progressPercent || 0)}% of original bytes verified and processed</small>
+                                                {forensicsJob.status === 'cancel_requested' ? (
+                                                    <small className="forensics-cancel-pending">Cancellation requested. The worker is stopping FFprobe; your uploaded media is being kept.</small>
+                                                ) : forensicsJob.status !== 'completed' && (
+                                                    <button
+                                                        className="forensics-cancel-button"
+                                                        onClick={() => void cancelForensics()}
+                                                        disabled={forensicsCanceling || forensicsStarting}
+                                                    >
+                                                        {forensicsCanceling ? 'Requesting stop…' : 'Cancel scan · keep my media'}
+                                                    </button>
+                                                )}
                                             </div>
                                         )}
                                         {forensicsJob?.reportSummary && (
@@ -1167,7 +1201,7 @@ export default function App() {
                                                 </button>
                                             </>
                                         )}
-                                        {forensicsJob?.status && !['completed', 'queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed', 'expired'].includes(forensicsJob.status) && (
+                                        {forensicsJob?.status && !['completed', 'queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed', 'cancel_requested', 'expired'].includes(forensicsJob.status) && (
                                             <small className="forensics-error-code">Worker status: {forensicsJob.status}{forensicsJob.errorCode ? ' · ' + forensicsJob.errorCode : ''}</small>
                                         )}
                                     </>
