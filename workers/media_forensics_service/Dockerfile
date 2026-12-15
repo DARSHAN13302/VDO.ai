@@ -1,7 +1,59 @@
-# Debian 12 is in the Debian LTS security-support window through 2028-06-30.
-# Keep the Python runtime on ARM64/AMD64 and apply current LTS updates before
-# installing FFmpeg and the minimal runtime helpers.
-FROM python:3.12-slim-bookworm
+# Build a minimal, statically linked FFprobe from the signed upstream release.
+# The runtime image intentionally has no FFmpeg CLI, decoders, encoders, filters,
+# muxers or network protocols; it only inventories local media through demuxers.
+FROM python:3.12-slim-trixie AS ffprobe-builder
+
+ARG FFMPEG_VERSION=9.1
+ARG FFMPEG_RELEASE_KEY_FINGERPRINT=FCF986EA15E6E293A5644F10B4322F04D67658D8
+
+RUN apt-get update \
+    && apt-get dist-upgrade -y \
+    && apt-get install -y --no-install-recommends \
+       build-essential ca-certificates curl gnupg xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /tmp/ffmpeg-build
+
+RUN set -eux; \
+    export GNUPGHOME="$(mktemp -d)"; \
+    curl -fsSL https://ffmpeg.org/ffmpeg-devel.asc -o "$GNUPGHOME/ffmpeg-devel.asc"; \
+    fingerprint="$(gpg --batch --show-keys --with-colons "$GNUPGHOME/ffmpeg-devel.asc" | awk -F: '$1 == "fpr" { print $10; exit }')"; \
+    test "$fingerprint" = "$FFMPEG_RELEASE_KEY_FINGERPRINT"; \
+    gpg --batch --homedir "$GNUPGHOME" --import "$GNUPGHOME/ffmpeg-devel.asc"; \
+    curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
+    curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz.asc"; \
+    gpg --batch --homedir "$GNUPGHOME" --verify "ffmpeg-${FFMPEG_VERSION}.tar.xz.asc" "ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
+    tar -xJf "ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
+    cd "ffmpeg-${FFMPEG_VERSION}"; \
+    ./configure \
+      --prefix=/opt/ffprobe \
+      --disable-everything \
+      --enable-ffprobe \
+      --disable-ffmpeg \
+      --disable-ffplay \
+      --disable-network \
+      --disable-autodetect \
+      --disable-asm \
+      --disable-avdevice \
+      --disable-avfilter \
+      --disable-encoders \
+      --disable-decoders \
+      --disable-muxers \
+      --disable-devices \
+      --enable-demuxers \
+      --enable-parsers \
+      --enable-protocol=file,pipe,crypto,data \
+      --enable-static \
+      --disable-shared \
+      --extra-cflags="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
+      --extra-ldflags="-static -Wl,-z,relro,-z,now"; \
+    make -j"$(nproc)" ffprobe; \
+    install -D -m 0755 ffprobe /opt/ffprobe/bin/ffprobe; \
+    ldd /opt/ffprobe/bin/ffprobe > /tmp/ffprobe-ldd.txt 2>&1 || true; \
+    grep -q "not a dynamic executable" /tmp/ffprobe-ldd.txt; \
+    /opt/ffprobe/bin/ffprobe -version | grep -F "ffprobe version ${FFMPEG_VERSION}"
+
+FROM python:3.12-slim-trixie AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -9,11 +61,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update \
     && apt-get dist-upgrade -y \
-    && apt-get install -y --no-install-recommends ffmpeg ca-certificates gosu \
+    && apt-get install -y --no-install-recommends ca-certificates gosu \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin worker \
     && mkdir -p /app /data/work /data/reports \
     && chown -R 10001:10001 /app /data
+
+COPY --from=ffprobe-builder /opt/ffprobe/bin/ffprobe /usr/local/bin/ffprobe
 
 WORKDIR /app
 COPY workers/media_forensics_service/requirements.txt /app/requirements.txt
@@ -22,7 +76,8 @@ COPY workers/media_forensics/analyze.py /app/analyze.py
 COPY workers/media_forensics_service/app.py /app/app.py
 COPY workers/media_forensics_service/maintenance.py /app/maintenance.py
 COPY workers/media_forensics_service/entrypoint.sh /app/entrypoint.sh
-RUN chmod 755 /app/entrypoint.sh
+RUN chmod 755 /app/entrypoint.sh \
+    && ffprobe -version | grep -F "ffprobe version 9.1"
 
 USER 10001:10001
 ENTRYPOINT ["/app/entrypoint.sh"]
