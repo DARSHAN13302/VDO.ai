@@ -1,0 +1,36 @@
+name: VDO.ai Kubernetes manifest validation
+
+on:
+  pull_request:
+    paths:
+      - "infra/kubernetes/**"
+      - ".github/workflows/kubernetes-manifest-validation.yml"
+  push:
+    paths:
+      - "infra/kubernetes/**"
+      - ".github/workflows/kubernetes-manifest-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install kubectl
+        run: |
+          curl -fsSLo kubectl https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl
+          curl -fsSLo kubectl.sha256 https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl.sha256
+          echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check
+          sudo install -m 0755 kubectl /usr/local/bin/kubectl
+      - name: Install kubeconform
+        run: |
+          curl -fsSLo kubeconform.tar.gz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          tar -xzf kubeconform.tar.gz kubeconform
+          sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
+      - name: Render and validate Kustomize resources
+        run: |
+          kubectl kustomize infra/kubernetes/base > /tmp/vdoai-worker-rendered.yaml
+          kubeconform -strict -summary -kubernetes-version 1.32.0 /tmp/vdoai-worker-rendered.yaml
