@@ -60,6 +60,16 @@ git push origin oracle-worker-v0.1.0
 
 The first GHCR package may be private by default. In GitHub package settings, make the worker package **public** so the VM can pull it anonymously. Public container images are currently free on GHCR. Do not create a personal access token on the VM just to pull this public image.
 
+### Current verified ARM64 release (2026-12-15)
+
+The following immutable image was built from reviewed main commit `3dbb2aab2314dbf474007241b75c8bbf904ec77b`, passed the Trivy HIGH/CRITICAL vulnerability and secret scan, was published to GHCR, signed with Cosign keyless signing, and received GitHub build-provenance and CycloneDX SBOM attestations:
+
+```text
+ghcr.io/darshan13302/vdoai-media-forensics@sha256:0cdd60369e059bfbd9af8cf1e9fa0d8aed9b5b8698d29340f0d85565707a2eac
+```
+
+Use this digest as the installer input for the current release. Re-check this file and the workflow summary for future releases; do not assume this digest remains the newest release.
+
 ## 3. Prepare the VM
 
 Connect using the SSH key you generated:
