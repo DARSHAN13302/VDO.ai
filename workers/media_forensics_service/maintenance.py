@@ -47,10 +47,12 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _read_database_metadata(path: Path) -> dict[str, Any]:
+def _read_database_metadata(path: Path, *, immutable: bool = False) -> dict[str, Any]:
     if not path.is_file() or path.is_symlink():
         raise BackupError(f"Required queue database is missing or unsafe: {path}")
-    uri = path.resolve().as_uri() + "?mode=ro"
+    # Immutable reads are for completed standalone snapshots only. The live source
+    # must remain WAL-aware so SQLite's online backup sees committed WAL transactions.
+    uri = path.resolve().as_uri() + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
     try:
         with sqlite3.connect(uri, uri=True, timeout=30) as db:
             db.execute("PRAGMA busy_timeout=30000")
@@ -87,7 +89,7 @@ def _snapshot_database(source: Path, destination: Path) -> dict[str, Any]:
     except sqlite3.Error as exc:
         raise BackupError(f"SQLite online backup failed: {exc}") from exc
     os.chmod(destination, 0o600)
-    return _read_database_metadata(destination)
+    return _read_database_metadata(destination, immutable=True)
 
 
 def _copy_reports(source_dir: Path, destination_dir: Path) -> list[dict[str, Any]]:
@@ -270,7 +272,7 @@ def _unpack_and_validate(archive_path: Path, parent: Path) -> tuple[Path, dict[s
         db_meta = manifest.get("database")
         if not isinstance(db_meta, dict):
             raise BackupError("Backup manifest has no database metadata.")
-        verified_db = _read_database_metadata(stage / DATABASE_NAME)
+        verified_db = _read_database_metadata(stage / DATABASE_NAME, immutable=True)
         if verified_db["sha256"] != db_meta.get("sha256"):
             raise BackupError("Queue database SHA-256 does not match the backup manifest.")
         if verified_db["job_count"] != db_meta.get("job_count"):
