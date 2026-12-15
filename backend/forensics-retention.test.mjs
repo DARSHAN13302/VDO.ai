@@ -32,9 +32,28 @@ test('expired incomplete upload sessions are frozen before source cleanup', () =
   assert.equal(decision.expireActiveJob, false);
 });
 
+test('a cancellation-requested job remains active until the worker confirms it stopped', () => {
+  const decision = decideForensicsSourceCleanup({
+    assetStatus: 'uploaded', jobStatus: 'cancel_requested',
+    expiresAt: '2027-01-01T00:00:00.000Z', now: NOW,
+  });
+  assert.equal(decision.cleanup, false);
+  assert.equal(decision.expireActiveJob, false);
+});
+
 test('expired active jobs are cancelled before staged originals are removed', () => {
   const decision = decideForensicsSourceCleanup({
     assetStatus: 'uploaded', jobStatus: 'running', expiresAt: '2026-12-14T00:00:00.000Z', now: NOW,
+  });
+  assert.equal(decision.cleanup, true);
+  assert.equal(decision.expireActiveJob, true);
+  assert.equal(decision.reason, 'retention_expired');
+});
+
+test('expired cancellation-requested jobs are frozen and stopped before source cleanup', () => {
+  const decision = decideForensicsSourceCleanup({
+    assetStatus: 'uploaded', jobStatus: 'cancel_requested',
+    expiresAt: '2026-12-14T00:00:00.000Z', now: NOW,
   });
   assert.equal(decision.cleanup, true);
   assert.equal(decision.expireActiveJob, true);
