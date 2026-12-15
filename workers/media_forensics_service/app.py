@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
-from analyze import inspect_media
+from analyze import MediaInspectionCancelled, inspect_media
 
 LOG = logging.getLogger("vdoai.forensics")
 JOB_ID_RE = re.compile(r"^forensics_[a-f0-9]{32}$")
@@ -196,14 +196,24 @@ class JobStore:
                 db.execute("UPDATE jobs SET status='cancelled',stage='cancelled',updated_at=? WHERE job_id=?",
                            (utc_now(), job_id))
                 result = "cancelled"
-            elif status in {"completed", "failed", "cancelled"}:
+            elif status == "callback_failed":
+                db.execute("UPDATE jobs SET status='cancelled',stage='cancelled',cancel_requested=1,updated_at=? WHERE job_id=?",
+                           (utc_now(), job_id))
+                result = "cancelled"
+            elif status in {"completed", "failed", "cancelled", "expired", "callback_expired"}:
                 result = status
             else:
                 db.execute("UPDATE jobs SET cancel_requested=1,updated_at=? WHERE job_id=?",
                            (utc_now(), job_id))
                 result = "cancel_requested"
             db.commit()
-            return result
+        if status == "callback_failed" and result == "cancelled":
+            report_path = self.data_dir / "reports" / (job_id + ".json")
+            try:
+                report_path.unlink(missing_ok=True)
+            except OSError:
+                LOG.warning("Could not remove cancelled callback report for job %s", job_id)
+        return result
 
     def is_cancelled(self, job_id: str) -> bool:
         with self._connect() as db:
@@ -405,7 +415,14 @@ class ForensicsRunner:
             if self.store.is_cancelled(job_id):
                 raise RuntimeError("cancelled")
             self.store.update(job_id, status="running", stage="inspecting", progress_bytes=total_bytes)
-            report = self.inspector(input_path, timeout_seconds=self.settings.ffprobe_timeout_seconds)
+            cancel_check = lambda: self.store.is_cancelled(job_id)
+            report = self.inspector(
+                input_path,
+                timeout_seconds=self.settings.ffprobe_timeout_seconds,
+                cancel_check=cancel_check,
+            )
+            if cancel_check():
+                raise MediaInspectionCancelled("Media inspection was cancelled.")
             input_info = report.get("input") if isinstance(report, dict) else None
             if not isinstance(input_info, dict):
                 raise ValueError("ffprobe_report_missing_input")
@@ -434,9 +451,13 @@ class ForensicsRunner:
             serialized = json.dumps(report, ensure_ascii=False, separators=(",", ":"))
             if len(serialized.encode("utf-8")) > 4 * 1024 * 1024:
                 raise ValueError("report_size_limit_exceeded")
+            if cancel_check():
+                raise MediaInspectionCancelled("Media inspection was cancelled.")
             report_path.write_text(serialized, encoding="utf-8")
             self.store.update(job_id, status="running", stage="publishing", progress_bytes=total_bytes)
             try:
+                if cancel_check():
+                    raise MediaInspectionCancelled("Media inspection was cancelled.")
                 with self._client() as client:
                     self._callback(client, payload, {
                         "jobId": job_id, "status": "completed", "sourceSha256": source_sha,
@@ -451,16 +472,28 @@ class ForensicsRunner:
                     progress_bytes=total_bytes, error_code="result_callback_failed",
                 )
                 return
+            if self.store.is_cancelled(job_id):
+                self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                report_path.unlink(missing_ok=True)
+                return
             self.store.update(job_id, status="completed", stage="completed",
                               progress_bytes=total_bytes, clear_error=True)
             report_path.unlink(missing_ok=True)
+        except MediaInspectionCancelled:
+            self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+            report_path.unlink(missing_ok=True)
         except RuntimeError as exc:
-            if str(exc) == "cancelled":
-                self.store.update(job_id, status="cancelled", stage="cancelled")
+            if str(exc) == "cancelled" or self.store.is_cancelled(job_id):
+                self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                report_path.unlink(missing_ok=True)
             else:
                 # Never publish raw tool exception text, filesystem paths or subprocess details.
                 self._publish_failure(payload, "media_inspection_failed")
         except Exception as exc:
+            if self.store.is_cancelled(job_id):
+                self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                report_path.unlink(missing_ok=True)
+                return
             code = str(exc) if str(exc) in {
                 "source_manifest_index_mismatch", "source_manifest_size_mismatch",
                 "source_manifest_hash_mismatch", "source_chunk_size_mismatch",
@@ -477,7 +510,7 @@ class ForensicsRunner:
         row = self.store.get(job_id)
         if not row:
             raise KeyError("job_not_found")
-        if row["status"] != "callback_failed":
+        if row["status"] != "callback_failed" or self.store.is_cancelled(job_id):
             return {"job_id": job_id, "status": row["status"], "retried": False}
         payload = json.loads(row["payload_json"])
         report_path = self.settings.data_dir / "reports" / (job_id + ".json")
@@ -731,7 +764,8 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
         if not row:
             raise HTTPException(status_code=404, detail="Job not found.")
         return {
-            "job_id": job_id, "asset_id": row["asset_id"], "status": row["status"],
+            "job_id": job_id, "asset_id": row["asset_id"],
+            "status": "cancel_requested" if row["cancel_requested"] else row["status"],
             "stage": row["stage"], "progress_bytes": row["progress_bytes"],
             "total_bytes": row["total_bytes"], "error_code": row["error_code"],
             "updated_at": row["updated_at"],
