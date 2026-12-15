@@ -1,12 +1,6 @@
 name: VDO.ai worker image release
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "workers/media_forensics/**"
-      - "workers/media_forensics_service/**"
-      - ".github/workflows/worker-image-release.yml"
   pull_request:
     paths:
       - ".github/workflows/worker-image-release.yml"
@@ -22,7 +16,7 @@ concurrency:
 jobs:
   validate-release-policy:
     name: Validate worker image release workflow
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -32,11 +26,11 @@ jobs:
       - name: Parse release workflow YAML
         run: ruby -e 'require "yaml"; YAML.load_file(".github/workflows/worker-image-release.yml"); puts "Release workflow YAML parsed."'
       - name: Verify publishing ref guard
-        run: grep -F "if: github.ref == 'refs/heads/main'" .github/workflows/worker-image-release.yml
+        run: grep -F "if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'" .github/workflows/worker-image-release.yml
 
   publish-worker-image:
     name: Build and publish FFprobe worker
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -68,7 +62,7 @@ jobs:
         with:
           images: ${{ steps.image.outputs.name }}
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=latest,enable=${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
             type=sha,prefix=sha-
             type=ref,event=tag
 
