@@ -97,34 +97,21 @@ class WorkerMaintenanceTests(unittest.TestCase):
         self.assertFalse((self.root.parent / "outside.txt").exists())
 
     def test_archive_rejects_invalid_report_checksum(self):
+        valid_archive = self.root / "valid-worker-state.tar.gz"
+        create_backup(self.data_dir, valid_archive)
         archive_path = self.root / "tampered.tar.gz"
-        with tarfile.open(archive_path, "w:gz") as source:
-            # Copy the valid archive's members while changing one report byte.
-            with tempfile.TemporaryDirectory() as stage_name:
-                stage = Path(stage_name)
-                original = self.report_path.read_bytes()
-                (stage / "jobs.sqlite3").write_bytes(self.store.database.read_bytes())
-                (stage / "manifest.json").write_text(
-                    json.dumps({
-                        "format": "vdoai-worker-state-backup",
-                        "format_version": 1,
-                        "database": {
-                            "integrity_check": "ok",
-                            "job_count": 1,
-                            "sha256": hashlib.sha256((stage / "jobs.sqlite3").read_bytes()).hexdigest(),
-                        },
-                        "reports": [{
-                            "path": "reports/" + self.report_path.name,
-                            "size_bytes": len(original),
-                            "sha256": hashlib.sha256(original).hexdigest(),
-                        }],
-                    }),
-                    encoding="utf-8",
-                )
-                (stage / "reports").mkdir()
-                (stage / "reports" / self.report_path.name).write_bytes(original[:-1] + b"!")
-                for name in ("jobs.sqlite3", "manifest.json", "reports/" + self.report_path.name):
-                    source.add(stage / name, arcname=name, recursive=False)
+        with tarfile.open(valid_archive, "r:gz") as original, tarfile.open(archive_path, "w:gz") as tampered:
+            for member in original.getmembers():
+                source = original.extractfile(member)
+                self.assertIsNotNone(source)
+                payload = source.read()
+                source.close()
+                if member.name.startswith("reports/"):
+                    payload = payload[:-1] + (b"!" if payload else b"!")
+                replacement = tarfile.TarInfo(member.name)
+                replacement.size = len(payload)
+                replacement.mode = 0o600
+                tampered.addfile(replacement, io.BytesIO(payload))
         with self.assertRaisesRegex(BackupError, "SHA-256"):
             verify_backup(archive_path)
 
