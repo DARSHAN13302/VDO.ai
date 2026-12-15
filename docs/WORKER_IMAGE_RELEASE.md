@@ -5,10 +5,9 @@
 The GitHub Actions workflow at `.github/workflows/worker-image-release.yml` builds and publishes the FFprobe worker to GitHub Container Registry (GHCR).
 
 It is intentionally restricted to:
-- A push to `main` that changes the worker source or release workflow.
-- Manual dispatch when the selected ref is `main`.
+- Manual dispatch from the `main` branch after the implementation has been reviewed and merged.
 
-Pull-request branches, including the current draft worker-retention branch, never publish an image. They continue to build and test the Docker image in CI without registry write permissions.
+Pull requests validate the release workflow but never publish an image. The publish job runs only when an authorized maintainer manually dispatches the workflow against `main`.
 
 ## Image references
 
@@ -19,7 +18,7 @@ ghcr.io/darshan13302/vdoai-media-worker
 ```
 
 The release workflow publishes:
-- `latest` from `main`.
+- `latest` for a manually approved `main` release.
 - `sha-<commit>` for every allowed release build.
 
 The workflow records the immutable OCI digest in the GitHub Actions job summary. Production deployments should pin the image by digest after verifying its provenance, rather than relying on `latest`.
@@ -29,7 +28,8 @@ The build uses GitHub's short-lived `GITHUB_TOKEN` with `packages: write`; no lo
 ## Deployment sequence
 
 1. Merge the worker implementation only after both PR validation workflows pass and the mounted-volume/non-root test succeeds.
-2. Confirm the `main` image release job completes and copy the exact digest from its job summary.
+2. Open Actions → VDO.ai worker image release, select `main`, and manually run the workflow after review.
+3. Copy the exact digest from its job summary.
 3. Create the Railway worker service from the repository or deploy the published image by digest. Keep the `/data` persistent volume and the configured environment/health settings from [the Railway worker deployment guide](RAILWAY_WORKER_DEPLOYMENT.md).
 4. Check `/readyz` over the generated HTTPS domain.
 5. Enter the three worker integration secrets into AppDeploy's encrypted secret UI and bind them to the existing app.
