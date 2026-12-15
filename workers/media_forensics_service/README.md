@@ -64,6 +64,8 @@ Check readiness with GET http://localhost:8080/readyz. The worker needs outbound
 - VDOAI_WORKER_DATA_DIR — defaults to /tmp/vdoai-media-forensics for local development. The Docker image sets /data; mount a persistent disk there for any hosted environment.
 - VDOAI_APPDEPLOY_API_HOSTS — comma-separated exact callback/source-gateway hosts; defaults to api-v2.appdeploy.ai.
 - VDOAI_STORAGE_HOST_SUFFIXES — allowed HTTPS object-storage suffixes; defaults to .amazonaws.com,.appdeploy.ai.
+- VDOAI_CALLBACK_REPORT_RETENTION_SECONDS — how long a locally saved report is retained when callback delivery remains failed; defaults to 604800 seconds (7 days), with a one-hour minimum.
+- VDOAI_TERMINAL_JOB_RETENTION_SECONDS — how long terminal SQLite job rows are retained; defaults to 2592000 seconds (30 days), with a one-hour minimum.
 
 Use exactly one Uvicorn worker per container. The SQLite-backed queue serializes claims across process restarts when the same persistent volume is retained. For horizontal scale, migrate the queue to a shared durable database/queue and use one worker process per isolated volume.
 
@@ -75,4 +77,4 @@ Use exactly one Uvicorn worker per container. The SQLite-backed queue serializes
 - The application-maintained event log is not a certified or independently tamper-proof forensic chain of custody.
 - A SHA-256 match establishes byte consistency between upload, transfer and inspection; it does not establish that the recording itself is genuine.
 - Worker reports can contain device metadata and location tags. Store and share them only for an authorized purpose.
-- The job queue and report files require persistent storage. Ephemeral container filesystems are not supported.
+- The job queue and report files require persistent storage. Ephemeral container filesystems are not supported. A local retention thread runs hourly: callback-failed report files are removed after 7 days, and terminal queue rows (including completed, failed, cancelled, expired and callback-expired) are pruned after 30 days. Active jobs are never pruned. The AppDeploy-side scheduled sweep separately expires staged source objects; it does not delete private reports. These defaults are operational safeguards, not a user-configurable retention UI.
