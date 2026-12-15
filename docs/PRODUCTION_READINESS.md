@@ -2,7 +2,7 @@
 
 ## Current state
 
-The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. The repository now includes an asynchronous FFprobe service, AppDeploy-side job/report integration, automatic source-retention queue and cron, and a Railway deployment runbook. These source changes have not been deployed, and no Railway worker service exists yet. The container's volume entrypoint initializes mounted storage and then drops privileges to UID 10001. It is a single-service queue, not a horizontally scaled worker fleet.
+The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. The repository now includes an asynchronous FFprobe service, AppDeploy-side job/report integration, automatic source-retention queue and cron, a Railway runbook and an optional single-replica Kubernetes worker baseline. These source changes have not been deployed, and no Railway worker or Kubernetes cluster has been provisioned. The container runs Uvicorn and FFprobe as UID 10001. It is a single-service queue, not a horizontally scaled worker fleet. The [platform engineering blueprint](PLATFORM_ENGINEERING_BLUEPRINT.md) defines the staged UI, API, data, cloud, CI/CD, DevSecOps, network and operations plan.
 
 ## Release gates
 
@@ -53,3 +53,8 @@ The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authentic
 ## Cost and reliability
 
 Large storage, CPU/GPU worker time, egress and AI inference are not inherently free. Introduce per-tenant budgets, maximum runtimes, user-visible estimates and hard spend controls before public launch. No SLO or certification should be claimed before evidence supports it.
+
+
+## Platform-wide delivery contract
+
+Use [the full-stack platform engineering blueprint](PLATFORM_ENGINEERING_BLUEPRINT.md) as the implementation roadmap and release gate. It separates current AppDeploy ownership from the optional worker runtime, defines non-destructive media UX acceptance tests, the future database model, DevSecOps/CI/CD controls, network boundaries, Kubernetes adoption gates and staged release sequencing.
