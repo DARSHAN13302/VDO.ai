@@ -1103,7 +1103,9 @@ export default function App() {
                                     <p>This file was uploaded before original-byte staging was enabled. Re-upload this file after worker setup to create the verified source manifest needed for FFprobe.</p>
                                 ) : (
                                     <>
-                                        {!forensicsJob || forensicsJob.status === 'failed' || forensicsJob.status === 'cancelled' ? (
+                                        {forensicsJob?.status === 'expired' ? (
+                                            <small className="forensics-error-code">The staged original source has expired and was removed from VDO.ai storage. Re-upload this media to run a new FFprobe scan; the existing Gemini attachment remains separate.</small>
+                                        ) : !forensicsJob || forensicsJob.status === 'failed' || forensicsJob.status === 'cancelled' ? (
                                             <button className="forensics-start-button" onClick={() => void startForensics()} disabled={forensicsStarting || uploading || loading}>
                                                 {forensicsStarting ? 'Starting inspection…' : forensicsJob?.status === 'failed' ? 'Retry FFprobe inspection' : 'Run source integrity + FFprobe scan'}
                                             </button>
@@ -1140,13 +1142,13 @@ export default function App() {
                                                 </button>
                                             </>
                                         )}
-                                        {forensicsJob?.status && !['completed', 'queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed'].includes(forensicsJob.status) && (
+                                        {forensicsJob?.status && !['completed', 'queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed', 'expired'].includes(forensicsJob.status) && (
                                             <small className="forensics-error-code">Worker status: {forensicsJob.status}{forensicsJob.errorCode ? ' · ' + forensicsJob.errorCode : ''}</small>
                                         )}
                                     </>
                                 )}
                                 {forensicsError && <small className="forensics-error-code">{forensicsError}</small>}
-                                <small className="forensics-disclaimer">SHA-256 verifies byte consistency, not whether the recording itself is authentic. Staged source chunks are removed after the report is safely stored; media deletion also removes the report.</small>
+                                <small className="forensics-disclaimer">SHA-256 verifies byte consistency, not whether the recording itself is authentic. Staged originals expire after 7 days if not scanned and are removed after terminal scans; private reports remain until you delete the media.</small>
                             </div>
                         )}
 
