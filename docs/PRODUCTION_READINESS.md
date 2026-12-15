@@ -2,7 +2,7 @@
 
 ## Current state
 
-The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. The repository now includes an asynchronous FFprobe service and AppDeploy-side job/report integration, but these source changes have not been deployed and the worker is not yet hosted or configured. It is a single-service queue, not a horizontally scaled worker fleet.
+The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. The repository now includes an asynchronous FFprobe service, AppDeploy-side job/report integration, automatic source-retention queue and cron, and a Railway deployment runbook. These source changes have not been deployed, and no Railway worker service exists yet. The container's volume entrypoint initializes mounted storage and then drops privileges to UID 10001. It is a single-service queue, not a horizontally scaled worker fleet.
 
 ## Release gates
 
@@ -23,7 +23,7 @@ The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authentic
 
 ### >5 GB processing
 - Configure dedicated object storage and direct resumable/multipart upload with short-lived scoped access.
-- Host the repository's FastAPI/FFprobe worker service with persistent storage, secure secrets, health monitoring and bounded resources; do not decode/transcode multigigabyte files in a short serverless handler.
+- Host the repository's FastAPI/FFprobe worker service with persistent storage, secure secrets, health monitoring and bounded resources; do not decode/transcode multigigabyte files in a short serverless handler. The Railway runbook specifies a 5 GB mounted volume, 2 GB RAM, 2 vCPU and a non-root runtime after volume initialization.
 - Segment by timestamps or safe stream-copy boundaries; preserve source offsets and record each transformation.
 - Keep every AI-provider segment below the provider per-input cap. Gemini Cloud Storage video inputs are currently capped below 2 GiB per file.
 - Analyse segments independently, persist checkpoints and partial results, retry only failed work, then merge with stable global timestamps and overlap de-duplication.
