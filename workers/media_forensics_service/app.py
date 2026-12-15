@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -221,6 +223,40 @@ class JobStore:
             except OSError:
                 LOG.warning("Could not remove expired local report for job %s", job_id)
         return {"callback_reports_expired": len(callback_expired), "terminal_jobs_pruned": len(terminal_pruned)}
+
+    def ping(self) -> None:
+        """Verify that the durable queue database is readable."""
+        with self._connect() as db:
+            db.execute("SELECT COUNT(*) FROM jobs").fetchone()
+
+    def queue_metrics(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """Return aggregate queue statistics without exposing job IDs or payloads."""
+        current = now or datetime.now(timezone.utc)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT status, COUNT(*) AS job_count, COALESCE(SUM(total_bytes), 0) AS total_bytes "
+                "FROM jobs GROUP BY status"
+            ).fetchall()
+            oldest = db.execute(
+                "SELECT created_at FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1"
+            ).fetchone()
+        counts = {str(row["status"]): int(row["job_count"]) for row in rows}
+        bytes_by_status = {str(row["status"]): int(row["total_bytes"]) for row in rows}
+        oldest_age: int | None = None
+        if oldest:
+            created_at = datetime.fromisoformat(str(oldest["created_at"]))
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            oldest_age = max(0, int((current - created_at).total_seconds()))
+        return {
+            "jobs_total": sum(counts.values()),
+            "queue_depth": counts.get("queued", 0),
+            "active_jobs": counts.get("running", 0),
+            "status_counts": counts,
+            "queued_bytes": bytes_by_status.get("queued", 0),
+            "active_bytes": bytes_by_status.get("running", 0),
+            "oldest_queued_age_seconds": oldest_age,
+        }
 
 
 def validate_gateway_url(value: str, allowed_hosts: frozenset[str]) -> str:
@@ -521,6 +557,7 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
     stop = threading.Event()
     thread: threading.Thread | None = None
     retention_thread: threading.Thread | None = None
+    started_at = time.monotonic()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -557,10 +594,55 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
         return {"status": "ok", "service": "vdoai-media-forensics"}
 
     @app.get("/readyz")
-    async def ready() -> dict[str, str]:
-        if len(configuration.shared_secret) < 32:
-            raise HTTPException(status_code=503, detail="Worker authentication is not configured.")
-        return {"status": "ready", "queue": "sqlite"}
+    async def ready() -> dict[str, Any]:
+        checks = {
+            "authentication": len(configuration.shared_secret) >= 32,
+            "ffprobe": shutil.which("ffprobe") is not None,
+            "worker": bool(thread and thread.is_alive()),
+            "database": False,
+            "storage": False,
+        }
+        try:
+            store.ping()
+            checks["database"] = True
+        except Exception:
+            LOG.warning("Worker readiness check: queue database unavailable")
+        try:
+            for directory in (
+                configuration.data_dir,
+                configuration.data_dir / "work",
+                configuration.data_dir / "reports",
+            ):
+                directory.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryFile(dir=directory):
+                    pass
+            checks["storage"] = True
+        except OSError:
+            LOG.warning("Worker readiness check: persistent storage is not writable")
+        ready_state = all(checks.values())
+        result = {"status": "ready" if ready_state else "not_ready", "queue": "sqlite", "checks": checks}
+        if not ready_state:
+            raise HTTPException(status_code=503, detail=result)
+        return result
+
+    @app.get("/v1/metrics")
+    async def metrics(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        require_worker_token(authorization)
+        try:
+            queue = store.queue_metrics()
+            disk = shutil.disk_usage(configuration.data_dir)
+        except Exception as exc:
+            LOG.warning("Worker metrics are unavailable: %s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Worker metrics are temporarily unavailable.") from exc
+        return {
+            "queue": queue,
+            "storage": {
+                "total_bytes": disk.total,
+                "used_bytes": disk.used,
+                "free_bytes": disk.free,
+            },
+            "uptime_seconds": max(0, int(time.monotonic() - started_at)),
+        }
 
     @app.post("/v1/jobs", status_code=202)
     async def submit_job(request: JobCreate, authorization: str | None = Header(default=None)):
