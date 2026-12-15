@@ -39,6 +39,8 @@ Set these as private service variables. Never put a real value in Git, Docker bu
 | `VDOAI_STORAGE_HOST_SUFFIXES` | `.amazonaws.com,.appdeploy.ai` |
 | `VDOAI_CALLBACK_REPORT_RETENTION_SECONDS` | `604800` (7 days; default). |
 | `VDOAI_TERMINAL_JOB_RETENTION_SECONDS` | `2592000` (30 days; default). |
+| `VDOAI_MAX_PENDING_JOBS` | `100` (queued plus running jobs; default). |
+| `VDOAI_MAX_PENDING_BYTES` | `10737418240` (10 GiB of queued plus running media; default). |
 | `RAILWAY_RUN_UID` | `0` (platform volume ownership bootstrap; application process then drops to UID 10001). |
 | `RAILWAY_DOCKERFILE_PATH` | `workers/media_forensics_service/Dockerfile`. |
 
@@ -50,7 +52,7 @@ Once Railway reports the service healthy and has generated an HTTPS domain, veri
 
 ```text
 GET https://<railway-worker-domain>/readyz
-Expected: {"status":"ready","queue":"sqlite"}
+Expected: {"status":"ready","queue":"sqlite","checks":{"authentication":true,"ffprobe":true,"worker":true,"database":true,"storage":true}}
 ```
 
 `/healthz` and `/readyz` are liveness/readiness checks. Every `/v1/*` endpoint requires `Authorization: Bearer <shared-secret>`. The HTTPS domain is publicly reachable, but unauthenticated callers cannot enqueue jobs, poll private job IDs, retry callbacks or cancel jobs.
