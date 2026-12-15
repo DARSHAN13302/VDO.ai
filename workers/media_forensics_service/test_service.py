@@ -3,6 +3,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
@@ -48,6 +49,41 @@ class WorkerServiceTests(unittest.TestCase):
             "chunk_sha256": [digest or hashlib.sha256(CHUNK).hexdigest()],
             "source_gateway_url": GATEWAY, "result_callback_url": CALLBACK,
             "original_name": "sample.mp4", "mime_type": "video/mp4"}
+
+    def test_readyz_requires_worker_and_all_runtime_dependencies(self):
+        app = create_app(self.settings, start_worker=True)
+        with patch("app.shutil.which", return_value="/usr/bin/ffprobe"):
+            with TestClient(app) as client:
+                response = client.get("/readyz")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ready")
+        self.assertTrue(all(response.json()["checks"].values()))
+
+    def test_readyz_fails_closed_when_ffprobe_is_missing(self):
+        app = create_app(self.settings, start_worker=True)
+        with patch("app.shutil.which", return_value=None):
+            with TestClient(app) as client:
+                response = client.get("/readyz")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"]["checks"]["ffprobe"], False)
+
+    def test_metrics_are_authenticated_and_aggregate_only(self):
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        app = create_app(self.settings, start_worker=False)
+        with TestClient(app) as client:
+            denied = client.get("/v1/metrics")
+            response = client.get("/v1/metrics", headers={"Authorization": "Bearer " + SECRET})
+        self.assertEqual(denied.status_code, 401)
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["queue"]["queue_depth"], 1)
+        self.assertEqual(body["queue"]["status_counts"], {"queued": 1})
+        self.assertEqual(body["queue"]["queued_bytes"], len(CHUNK))
+        self.assertIsNotNone(body["queue"]["oldest_queued_age_seconds"])
+        self.assertGreater(body["storage"]["free_bytes"], 0)
+        self.assertNotIn(JOB_ID, json.dumps(body))
+        self.assertNotIn(ASSET_ID, json.dumps(body))
 
     def test_api_requires_shared_token(self):
         app = create_app(self.settings, start_worker=False)
