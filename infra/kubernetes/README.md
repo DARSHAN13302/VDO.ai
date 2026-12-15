@@ -41,8 +41,8 @@ The value must be high-entropy and at least 32 characters. Store exactly the sam
 
 ## Prepare the image and ingress
 
-1. Publish the worker image from a reviewed, merged release commit. The current repository does not yet have a completed image-publishing workflow.
-2. Replace the placeholder image in `base/deployment.yaml` with the published image reference. Prefer `registry/repository@sha256:<digest>`, not a mutable tag.
+1. Publish the worker image from a reviewed, merged release commit. The repository now includes a tag-triggered worker-image release workflow. It only publishes a `worker-vMAJOR.MINOR.PATCH` tag whose commit is already reachable from `main`, after Trivy scan, SBOM generation and signing/attestation.
+2. Replace the placeholder image in `base/deployment.yaml` with the published image digest from the release workflow. Prefer `ghcr.io/darshan13302/vdoai-media-forensics@sha256:<digest>`, not a mutable tag.
 3. Replace `worker.example.com` in `base/ingress.yaml` with the DNS name assigned to the ingress controller.
 4. Create `vdoai-worker-tls` in namespace `vdoai` or configure a reviewed cert-manager issuer.
 5. Confirm the ingress controller is in the namespace selected by the NetworkPolicy. Adjust `ingress-nginx` if it differs.
