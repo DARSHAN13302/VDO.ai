@@ -133,6 +133,12 @@ def create_backup(data_dir: Path, output: Path) -> dict[str, Any]:
     output = output.expanduser().absolute()
     if output.resolve() == database.resolve():
         raise BackupError("Backup archive cannot overwrite the live queue database.")
+    try:
+        output.resolve().relative_to(root)
+    except ValueError:
+        pass
+    else:
+        raise BackupError("Backup destination must be outside the worker data directory.")
     if output.suffixes[-2:] != [".tar", ".gz"]:
         raise BackupError("Backup output must use the .tar.gz extension.")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -306,9 +312,11 @@ def _unpack_and_validate(archive_path: Path, parent: Path) -> tuple[Path, dict[s
 
 def verify_backup(archive_path: Path) -> dict[str, Any]:
     archive_path = archive_path.expanduser().absolute()
-    stage, metadata = _unpack_and_validate(archive_path, archive_path.parent)
-    shutil.rmtree(stage, ignore_errors=True)
-    return metadata
+    # Verification must also work when the backup volume is mounted read-only.
+    with tempfile.TemporaryDirectory(prefix="vdoai-backup-verify-") as temporary:
+        stage, metadata = _unpack_and_validate(archive_path, Path(temporary))
+        shutil.rmtree(stage, ignore_errors=True)
+        return metadata
 
 
 def restore_backup(archive_path: Path, data_dir: Path) -> dict[str, Any]:
