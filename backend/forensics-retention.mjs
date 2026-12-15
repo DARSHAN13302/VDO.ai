@@ -5,17 +5,17 @@ const TERMINAL_SOURCE_STATUSES = new Set(['completed', 'failed', 'cancelled', 'c
 export function decideForensicsSourceCleanup({ assetStatus, jobStatus, expiresAt, now = Date.now() }) {
   const activeJob = ACTIVE_SOURCE_STATUSES.has(jobStatus);
   if (assetStatus === 'deleted') {
-    return { cleanup: true, reason: 'asset_deleted', expireActiveJob: activeJob };
+    return { cleanup: true, reason: 'asset_deleted', expireActiveJob: activeJob, expireUploadSession: false };
   }
   if (TERMINAL_SOURCE_STATUSES.has(jobStatus)) {
     // callback_failed means FFprobe has already finished; only report delivery remains.
-    return { cleanup: true, reason: 'job_terminal', expireActiveJob: false };
+    return { cleanup: true, reason: 'job_terminal', expireActiveJob: false, expireUploadSession: false };
   }
   const expiry = Date.parse(expiresAt || '');
   if (Number.isFinite(expiry) && expiry <= now) {
-    return { cleanup: true, reason: 'retention_expired', expireActiveJob: activeJob };
+    return { cleanup: true, reason: 'retention_expired', expireActiveJob: activeJob, expireUploadSession: assetStatus === 'uploading' && !jobStatus };
   }
-  return { cleanup: false, reason: 'within_retention', expireActiveJob: false };
+  return { cleanup: false, reason: 'within_retention', expireActiveJob: false, expireUploadSession: false };
 }
 
 /** Only the deterministic per-asset prefix may be swept; never accept a caller-selected path. */
