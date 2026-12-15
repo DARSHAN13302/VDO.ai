@@ -86,7 +86,7 @@ Dependency updates must be intentional: change the dependency in `package.json`,
 
 Never commit provider credentials, access tokens, user media, local environment files or build output.
 
-See [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), [docs/DATA_RETENTION.md](docs/DATA_RETENTION.md), [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) and the [full-stack platform engineering blueprint](docs/PLATFORM_ENGINEERING_BLUEPRINT.md). Storage, media workers, egress and model inference can cost money; this project does not claim unlimited free processing.
+See [SECURITY.md](SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), [docs/DATA_RETENTION.md](docs/DATA_RETENTION.md), [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md), the [worker backup and recovery runbook](docs/WORKER_BACKUP_RECOVERY.md) and the [full-stack platform engineering blueprint](docs/PLATFORM_ENGINEERING_BLUEPRINT.md). Storage, media workers, egress and model inference can cost money; this project does not claim unlimited free processing.
 
 ## Multi-perspective agent design
 
