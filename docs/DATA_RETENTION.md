@@ -15,6 +15,8 @@ This policy applies only to VDO.ai's private staged-original chunks used by the 
 | Terminal local SQLite job row | 30 days | Worker-local retention thread |
 | Private FFprobe report stored in AppDeploy | Until the owner deletes the media | Authenticated media deletion path |
 
+Cancel scan is a non-destructive operation: it asks the worker to stop queued/running analysis but does not delete the Gemini/provider media copy or an already-committed AppDeploy report. Permanent media deletion is a separate, explicitly confirmed workflow.
+
 Starting FFprobe extends the staged-source deadline to 7 days from the scan request. An active queued/running job that still exceeds this 7-day source deadline is marked expired in the AppDeploy database before cleanup. A stale incomplete upload session is marked expired before its staged objects are removed. That blocks further signed source-chunk URL issuance. The worker cancellation request is best-effort across network boundaries. In the worker, cancellation is checked between download parts and during SHA-256 hashing; the FFprobe subprocess is polled and terminated when cancellation is observed. The worker removes the temporary media and any uncommitted local report before marking the job cancelled. A callback that has already committed cannot be rolled back; the AppDeploy delete workflow remains responsible for deleting an already-stored report.
 
 ## Scheduling and bounds
