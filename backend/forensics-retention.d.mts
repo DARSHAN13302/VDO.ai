@@ -2,6 +2,7 @@ export type ForensicsSourceCleanupDecision = {
   cleanup: boolean;
   reason: 'asset_deleted' | 'job_terminal' | 'retention_expired' | 'within_retention';
   expireActiveJob: boolean;
+  expireUploadSession: boolean;
 };
 export function decideForensicsSourceCleanup(input: {
   assetStatus: string;
