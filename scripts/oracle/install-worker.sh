@@ -36,8 +36,7 @@ read -r -p "Paste the signed GHCR ARM64 image digest (ghcr.io/...@sha256:...): "
 
 read -r -s -p "Enter the same 32+ character worker secret you will bind as MEDIA_WORKER_SHARED_SECRET in AppDeploy: " VDOAI_WORKER_SHARED_SECRET
 printf '\n'
-[[ "${#VDOAI_WORKER_SHARED_SECRET}" -ge 32 ]] || fail "The shared secret must contain at least 32 characters."
-[[ "$VDOAI_WORKER_SHARED_SECRET" != *$'\n'* && "$VDOAI_WORKER_SHARED_SECRET" != *$'\r'* ]] || fail "The shared secret cannot contain a newline."
+[[ "$VDOAI_WORKER_SHARED_SECRET" =~ ^[A-Fa-f0-9]{64,128}$ ]] || fail "Use a 64-128 character hexadecimal secret generated locally with openssl rand -hex 32."
 
 log "Installing OS updates and security tooling."
 apt-get update
