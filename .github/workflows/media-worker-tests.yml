@@ -39,6 +39,29 @@ jobs:
         run: python -m unittest discover -s workers/perspective_engine -v
       - name: Build asynchronous FFprobe worker container
         run: docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics-ci .
+      - name: Verify mounted-volume startup drops privileges
+        run: |
+          docker volume create vdoai-volume-ci
+          cleanup() {
+            docker rm -f vdoai-volume-check >/dev/null 2>&1 || true
+            docker volume rm vdoai-volume-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run --detach --name vdoai-volume-check --user 0:0 \
+            --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+            --security-opt no-new-privileges \
+            -e VDOAI_WORKER_SHARED_SECRET=0123456789abcdef0123456789abcdef \
+            -v vdoai-volume-ci:/data -p 18080:8080 vdoai-forensics-ci
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:18080/readyz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:18080/readyz
+          worker_uid="$(docker exec vdoai-volume-check awk '/^Uid:/ { print $2 }' /proc/1/status)"
+          volume_uid="$(docker exec vdoai-volume-check stat -c '%u' /data)"
+          test "$worker_uid" = "10001"
+          test "$volume_uid" = "10001"
+          docker exec vdoai-volume-check touch /data/work/permission-smoke
       - name: Smoke-test FFmpeg and real FFprobe inventory inside the container
         run: |
           docker run --rm --entrypoint python vdoai-forensics-ci -c "import subprocess,sys; subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc=size=64x64:rate=2','-t','1','-c:v','mpeg4','/tmp/vdoai-smoke.mp4'],check=True); sys.path.insert(0,'/app'); from analyze import inspect_media; from pathlib import Path; report=inspect_media(Path('/tmp/vdoai-smoke.mp4')); assert report['input']['size_bytes']>0; assert report['integrity_check']['stable_during_inspection'] is True; assert any(stream.get('codec_type')=='video' for stream in report['streams'])"
