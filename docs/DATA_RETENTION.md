@@ -8,14 +8,14 @@ This policy applies only to VDO.ai's private staged-original chunks used by the 
 
 | Data | Default retention | Cleanup trigger |
 |---|---:|---|
-| Staged source chunks for an upload that never starts FFprobe | 7 days from completed upload; an abandoned incomplete session expires 7 days from upload-session creation | Hourly AppDeploy retention cron |
+| Staged source chunks for an upload that never starts FFprobe | 7 days from the last accepted upload chunk or scan start; an abandoned incomplete session expires 7 days from upload-session creation | Hourly AppDeploy retention cron |
 | Staged source chunks for a terminal FFprobe job (completed, failed, cancelled, or callback delivery pending) | Removed by the next eligible sweep | Hourly AppDeploy retention cron |
-| Staged source chunks whose deletion fails | Retained only until a later successful retry; failures stay in the queue | Retried hourly |
+| Staged source chunks whose deletion fails | Retained until a later successful retry; failures stay in the queue | Retried on later bounded queue-page sweeps (one page per hourly invocation) |
 | Local worker report while callback delivery is failing | 7 days | Worker-local retention thread |
 | Terminal local SQLite job row | 30 days | Worker-local retention thread |
 | Private FFprobe report stored in AppDeploy | Until the owner deletes the media | Authenticated media deletion path |
 
-An active queued/running job that exceeds its 7-day source deadline is marked expired in the AppDeploy database before cleanup. That blocks further signed source-chunk URL issuance. The worker cancellation request is best-effort; the worker independently checks cancellation between download and inspection stages. The service's temporary work file is removed in the worker's finally path.
+Starting FFprobe extends the staged-source deadline to 7 days from the scan request. An active queued/running job that still exceeds this 7-day source deadline is marked expired in the AppDeploy database before cleanup. A stale incomplete upload session is marked expired before its staged objects are removed. That blocks further signed source-chunk URL issuance. The worker cancellation request is best-effort; the worker independently checks cancellation between download and inspection stages. The service's temporary work file is removed in the worker's finally path.
 
 ## Scheduling and bounds
 
