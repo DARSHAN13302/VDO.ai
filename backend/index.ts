@@ -1144,8 +1144,9 @@ export const handler = router({
       if (asset.sourceUrl || !asset.providerFileName) {
         return error('File-level forensics requires the original file uploaded from this device; public video links are not staged as source bytes.', 409);
       }
-      if (asset.status === 'expired' || asset.forensicsStatus === 'expired' || asset.sourceRetentionStatus === 'retention_expired') {
-        return error('The staged original source expired after the retention window. Re-upload the media to create a new source manifest before starting FFprobe.', 409);
+      if (asset.status === 'expired' || asset.forensicsStatus === 'expired'
+        || (asset.sourceRetentionStatus && !asset.sourceStoragePrefix)) {
+        return error('The staged original copy is no longer available (' + (asset.sourceRetentionStatus || 'expired') + '). Re-upload the media to create a new source manifest before starting or retrying FFprobe.', 409);
       }
       const config = await readForensicsWorkerConfig();
       if (!config) return error('The separate media-forensics worker is not configured. Configure MEDIA_WORKER_URL, MEDIA_WORKER_SHARED_SECRET and MEDIA_WORKER_CALLBACK_BASE_URL.', 503);
