@@ -52,10 +52,11 @@ jobs:
             exit "$status"
           }
           trap cleanup EXIT
+          test_secret="$(printf 'vdoai-volume-ci-%s' "$GITHUB_RUN_ID" | sha256sum | cut -d' ' -f1)"
           docker run --detach --name vdoai-volume-check --user 0:0 \
             --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
             --security-opt no-new-privileges \
-            -e VDOAI_WORKER_SHARED_SECRET=0123456789abcdef0123456789abcdef \
+            -e "VDOAI_WORKER_SHARED_SECRET=$test_secret" \
             -v vdoai-volume-ci:/data vdoai-forensics-ci
           ready=0
           for attempt in $(seq 1 30); do
