@@ -343,13 +343,33 @@ export const cleanupForensicsRetentionHandler = async (event: {
           throw new Error('retention_source_prefix_invalid');
         }
 
-        // An expired active job is first made unavailable to the source gateway, then cancelled best-effort.
+        // Expire an active DB job before touching storage so the source gateway stops issuing URLs.
         const expireActiveJob = Boolean(decision.expireActiveJob && job && job.ownerId === item.ownerId && job.assetId === item.assetId);
-        if (expireActiveJob && workerConfig) {
-          await fetchTimed(workerConfig.workerUrl + '/v1/jobs/' + encodeURIComponent(job!.jobId), {
-            method: 'DELETE',
-            headers: { Authorization: 'Bearer ' + workerConfig.sharedSecret },
-          }, 12000).catch(() => null);
+        if (expireActiveJob) {
+          const freezeJob = db.tx.update('media_usage', [{
+            id: job!.jobId,
+            record: {
+              status: 'expired', stage: 'expired', errorCode: 'source_retention_expired',
+              sourceCleanupStatus: 'pending', updatedAt: new Date().toISOString(),
+            },
+            if: { ownerId: item.ownerId, assetId: item.assetId, status: job!.status },
+          }], { patch: true });
+          if (asset && asset.ownerId === item.ownerId && asset.status !== 'deleted') {
+            const freezeAsset = db.tx.update('media_usage', [{
+              id: item.assetId,
+              record: { forensicsStatus: 'expired', sourceRetentionStatus: decision.reason, updatedAt: new Date().toISOString() },
+              if: { ownerId: item.ownerId, type: 'media_asset', sourceStoragePrefix: sourcePrefix },
+            }], { patch: true });
+            await db.transact([freezeJob, freezeAsset]);
+          } else {
+            await freezeJob;
+          }
+          if (workerConfig) {
+            await fetchTimed(workerConfig.workerUrl + '/v1/jobs/' + encodeURIComponent(job!.jobId), {
+              method: 'DELETE',
+              headers: { Authorization: 'Bearer ' + workerConfig.sharedSecret },
+            }, 12000).catch(() => null);
+          }
         }
 
         const listed = await storage.list({ prefix: sourcePrefix + '/', limit: FORENSICS_MAX_CHUNKS + 1 });
@@ -397,14 +417,11 @@ export const cleanupForensicsRetentionHandler = async (event: {
             sourceCleanupAt: cleanedAt,
             updatedAt: cleanedAt,
           };
-          if (expireActiveJob) {
-            jobRecord.status = 'expired';
-            jobRecord.stage = 'expired';
-            jobRecord.errorCode = 'source_retention_expired';
-          }
           operations.push(db.tx.update('media_usage', [{
             id: job.jobId, record: jobRecord,
-            if: { ownerId: item.ownerId, assetId: item.assetId, status: job.status },
+            if: expireActiveJob
+              ? { ownerId: item.ownerId, assetId: item.assetId, status: 'expired' }
+              : { ownerId: item.ownerId, assetId: item.assetId, status: job.status },
           }], { patch: true }));
         }
         operations.push(db.tx.delete(FORENSICS_RETENTION_TABLE, [item.__appdeploy_ddb_id]));
