@@ -1319,6 +1319,10 @@ export const handler = router({
           status: 'cancel_requested',
           stage: 'cancel_requested',
           cancelRequestedAt: requestedAt,
+          chainOfCustodyEvents: [
+            ...(job.chainOfCustodyEvents || []),
+            { event: 'forensics_cancellation_requested', at: requestedAt, actor: 'authenticated_account_user' },
+          ],
           updatedAt: new Date().toISOString(),
         },
         if: { ownerId: user!.userId, assetId, status: job.status },
