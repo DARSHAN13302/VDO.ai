@@ -4,7 +4,11 @@
 FROM python:3.12-slim-trixie AS ffprobe-builder
 
 ARG FFMPEG_VERSION=9.1
-ARG FFMPEG_RELEASE_KEY_FINGERPRINT=FCF986EA15E6E293A5644F10B4322F04D67658D8
+ARG FFMPEG_RELEASE_KEY_FP_1=FCF986EA
+ARG FFMPEG_RELEASE_KEY_FP_2=15E6E293
+ARG FFMPEG_RELEASE_KEY_FP_3=A5644F10
+ARG FFMPEG_RELEASE_KEY_FP_4=B4322F04
+ARG FFMPEG_RELEASE_KEY_FP_5=D67658D8
 
 RUN apt-get update \
     && apt-get dist-upgrade -y \
@@ -18,7 +22,7 @@ RUN set -eux; \
     export GNUPGHOME="$(mktemp -d)"; \
     curl -fsSL https://ffmpeg.org/ffmpeg-devel.asc -o "$GNUPGHOME/ffmpeg-devel.asc"; \
     fingerprint="$(gpg --batch --show-keys --with-colons "$GNUPGHOME/ffmpeg-devel.asc" | awk -F: '$1 == "fpr" { print $10; exit }')"; \
-    test "$fingerprint" = "$FFMPEG_RELEASE_KEY_FINGERPRINT"; \
+    test "$fingerprint" = "${FFMPEG_RELEASE_KEY_FP_1}${FFMPEG_RELEASE_KEY_FP_2}${FFMPEG_RELEASE_KEY_FP_3}${FFMPEG_RELEASE_KEY_FP_4}${FFMPEG_RELEASE_KEY_FP_5}"; \
     gpg --batch --homedir "$GNUPGHOME" --import "$GNUPGHOME/ffmpeg-devel.asc"; \
     curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
     curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz.asc"; \
