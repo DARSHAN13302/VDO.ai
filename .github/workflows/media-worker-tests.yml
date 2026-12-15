@@ -39,6 +39,8 @@ jobs:
         run: python -m unittest discover -s workers/perspective_engine -v
       - name: Build asynchronous FFprobe worker container
         run: docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics-ci .
+      - name: Verify the backup and restore CLI ships in the runtime image
+        run: docker run --rm --entrypoint python vdoai-forensics-ci /app/maintenance.py --help
       - name: Verify mounted-volume startup drops privileges
         run: |
           docker volume create vdoai-volume-ci
