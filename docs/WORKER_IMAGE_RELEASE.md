@@ -6,8 +6,7 @@ The GitHub Actions workflow at `.github/workflows/worker-image-release.yml` buil
 
 It is intentionally restricted to:
 - A push to `main` that changes the worker source or release workflow.
-- A `worker-v*` Git tag (for example, `worker-v1.0.0`).
-- Manual dispatch only when the selected ref is `main` or a `worker-v*` tag.
+- Manual dispatch when the selected ref is `main`.
 
 Pull-request branches, including the current draft worker-retention branch, never publish an image. They continue to build and test the Docker image in CI without registry write permissions.
 
@@ -22,7 +21,6 @@ ghcr.io/darshan13302/vdoai-media-worker
 The release workflow publishes:
 - `latest` from `main`.
 - `sha-<commit>` for every allowed release build.
-- The exact release tag for `worker-v*` tags.
 
 The workflow records the immutable OCI digest in the GitHub Actions job summary. Production deployments should pin the image by digest after verifying its provenance, rather than relying on `latest`.
 
