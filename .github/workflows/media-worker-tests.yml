@@ -58,6 +58,18 @@ jobs:
         run: python -m unittest discover -s workers/perspective_engine -v
       - name: Build asynchronous FFprobe worker container
         run: docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics-ci .
+      - name: Block worker images with HIGH/CRITICAL vulnerabilities or secrets
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/" \
+            "aquasec/trivy:0.77.0" image \
+            --cache-dir /root/.cache/trivy \
+            --scanners vuln,secret \
+            --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            vdoai-forensics-ci
       - name: Verify the backup and restore CLI ships in the runtime image
         run: docker run --rm --entrypoint python vdoai-forensics-ci /app/maintenance.py --help
       - name: Verify mounted-volume startup drops privileges
@@ -97,6 +109,17 @@ jobs:
           docker exec vdoai-volume-check stat -c '%u:%g %a %n' /data /data/work /data/reports
           docker exec --user 10001:10001 vdoai-volume-check sh -c 'test -w /data && test -w /data/work && test -w /data/reports && touch /data/work/permission-smoke'
           test "$(docker exec vdoai-volume-check stat -c '%u' /data/work/permission-smoke)" = "10001"
-      - name: Smoke-test FFmpeg and real FFprobe inventory inside the container
+      - name: Smoke-test the minimal FFprobe runtime using a local WAV fixture
         run: |
-          docker run --rm --entrypoint python vdoai-forensics-ci -c "import subprocess,sys; subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc=size=64x64:rate=2','-t','1','-c:v','mpeg4','/tmp/vdoai-smoke.mp4'],check=True); sys.path.insert(0,'/app'); from analyze import inspect_media; from pathlib import Path; report=inspect_media(Path('/tmp/vdoai-smoke.mp4')); assert report['input']['size_bytes']>0; assert report['integrity_check']['stable_during_inspection'] is True; assert any(stream.get('codec_type')=='video' for stream in report['streams'])"
+          docker run --rm --entrypoint python vdoai-forensics-ci -c "import wave; p='/tmp/vdoai-smoke.wav'; w=wave.open(p,'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(b'\\x00\\x00'*8000); w.close(); import sys; sys.path.insert(0,'/app'); from analyze import inspect_media; from pathlib import Path; r=inspect_media(Path(p)); assert r['input']['size_bytes']>0; assert r['integrity_check']['stable_during_inspection'] is True; assert any(s.get('codec_type')=='audio' for s in r['streams'])"
+      - name: Verify FFprobe cannot access remote network protocols
+        shell: bash
+        run: |
+          protocols="$(docker run --rm --entrypoint ffprobe vdoai-forensics-ci -protocols)"
+          grep -Eq '^[[:space:]]+file
+ <<< "$protocols"
+          if grep -Eq '^[[:space:]]+https?
+ <<< "$protocols"; then
+            echo "::error::Network protocols must not be enabled in the FFprobe runtime."
+            exit 1
+          fi
