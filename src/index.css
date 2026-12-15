@@ -1532,3 +1532,25 @@ button:disabled {
   border-radius: 6px;
   background: #f6f7fb;
 }
+
+
+.forensics-cancel-button {
+  justify-self: start;
+  min-height: 31px;
+  padding: 0 10px;
+  border: 1px solid #e4e7ef;
+  border-radius: 7px;
+  background: #fff;
+  color: #69738b;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 650;
+}
+.forensics-cancel-button:hover:not(:disabled) {
+  border-color: #c7c3ef;
+  background: #faf9ff;
+  color: #5144d2;
+}
+.forensics-cancel-pending {
+  color: #8a6b35 !important;
+}
