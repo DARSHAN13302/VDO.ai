@@ -14,7 +14,7 @@ Sources: [Railway free-plan limits](https://docs.railway.com/pricing/free-plan),
 
 ## Create the persistent service
 
-The release workflow publishes `ghcr.io/darshan13302/vdoai-media-worker` from reviewed `main` or an explicit `worker-v*` tag. It records the commit tag, immutable digest, BuildKit provenance and SBOM. See [the worker image release policy](WORKER_IMAGE_RELEASE.md). Deploy the exact digest from a successful release job summary rather than relying on `latest`.
+The release workflow publishes `ghcr.io/darshan13302/vdoai-media-worker` from reviewed `main`. It records the commit tag, immutable digest, BuildKit provenance and SBOM. See [the worker image release policy](WORKER_IMAGE_RELEASE.md). Deploy the exact digest from a successful release job summary rather than relying on `latest`.
 
 1. Connect Railway and create a new project/service from the GitHub repository `DARSHAN13302/VDO.ai`, or select the GHCR image after it has been published.
 2. For a pre-merge validation deployment, select branch `feature/automatic-forensics-retention`. After PR #1 is merged, switch the service's source branch to `main`.
