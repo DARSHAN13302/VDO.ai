@@ -16,7 +16,7 @@ Sources: [Railway free-plan limits](https://docs.railway.com/pricing/free-plan),
 
 The release workflow publishes `ghcr.io/darshan13302/vdoai-media-worker` from reviewed `main`. It records the commit tag, immutable digest, BuildKit provenance and SBOM. See [the worker image release policy](WORKER_IMAGE_RELEASE.md). Deploy the exact digest from a successful release job summary rather than relying on `latest`.
 
-1. Connect Railway and create a new project/service from the GitHub repository `DARSHAN13302/VDO.ai`, or select the GHCR image after it has been published.
+1. Connect Railway and create a new project/service from the GitHub repository `DARSHAN13302/VDO.ai`.
 2. For a pre-merge validation deployment, select branch `feature/automatic-forensics-retention`. After PR #1 is merged, switch the service's source branch to `main`.
 3. Keep the repository root as the service root directory.
 4. In service Variables, set `RAILWAY_DOCKERFILE_PATH=workers/media_forensics_service/Dockerfile`. Railway documents this variable for a Dockerfile in a subdirectory. The root directory must remain the repository root so Docker build COPY paths continue to work.
