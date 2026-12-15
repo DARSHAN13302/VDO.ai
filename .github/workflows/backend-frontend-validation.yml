@@ -5,6 +5,7 @@ on:
     paths:
       - "src/**"
       - "backend/**"
+      - "cron.json"
       - "workers/perspective_engine/**"
       - "package.json"
       - "vite.config.ts"
@@ -14,6 +15,7 @@ on:
     paths:
       - "src/**"
       - "backend/**"
+      - "cron.json"
       - "workers/perspective_engine/**"
       - "package.json"
       - "vite.config.ts"
@@ -102,5 +104,5 @@ jobs:
         run: npx tsc -p tsconfig.backend-ci.json --noEmit
       - name: Build frontend
         run: npm run build
-      - name: Test server-side perspective planner
-        run: node --test backend/perspective-planner.test.mjs
+      - name: Test server-side planners and retention policy
+        run: node --test backend/perspective-planner.test.mjs backend/forensics-retention.test.mjs
