@@ -429,7 +429,11 @@ export default function App() {
                 : previous);
             setNotice(status === 'cancelled'
                 ? 'FFprobe scan cancelled. Your uploaded media and account reports were not deleted.'
-                : 'Cancellation requested. FFprobe is stopping; your uploaded media remains in your account.');
+                : status === 'completed'
+                    ? 'The scan completed just before cancellation took effect. Your report is available, and your uploaded media was kept.'
+                    : status === 'failed'
+                        ? 'The scan had already failed. Your uploaded media remains in your account.'
+                        : 'Cancellation requested. FFprobe is stopping; your uploaded media remains in your account.');
             await refreshForensicsStatus(current.assetId);
         } catch (err) {
             setForensicsError(getUserFacingError(err, 'The scan could not be cancelled yet. Refresh status and retry.'));
