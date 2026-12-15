@@ -91,7 +91,7 @@ def _stop_process(process: subprocess.Popen[str]) -> None:
 def _run_cancellable_process(
     command: list[str],
     timeout_seconds: int,
-    cancel_check: Any = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a child process while polling cancellation and enforcing a hard timeout."""
     try:
@@ -131,7 +131,7 @@ def _run_cancellable_process(
 def get_ffprobe_version(
     ffprobe_bin: str,
     timeout_seconds: int,
-    cancel_check: Any = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> str:
     result = _run_cancellable_process(
         [ffprobe_bin, "-version"], timeout_seconds, cancel_check,
@@ -146,7 +146,7 @@ def run_ffprobe(
     path: Path,
     ffprobe_bin: str = "ffprobe",
     timeout_seconds: int = 120,
-    cancel_check: Any = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Collect format, stream, chapter and program metadata as JSON; support active cancellation."""
     version = get_ffprobe_version(ffprobe_bin, timeout_seconds, cancel_check)
@@ -325,7 +325,7 @@ def inspect_media(
     path: Path,
     ffprobe_bin: str = "ffprobe",
     timeout_seconds: int = 120,
-    cancel_check: Any = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     _raise_if_cancelled(cancel_check)
     if not path.exists():
