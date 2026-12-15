@@ -16,7 +16,7 @@ concurrency:
 jobs:
   validate-release-policy:
     name: Validate worker image release workflow
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -64,7 +64,6 @@ jobs:
           tags: |
             type=raw,value=latest,enable=${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
             type=sha,prefix=sha-
-            type=ref,event=tag
 
       - name: Build and publish worker container
         id: build
