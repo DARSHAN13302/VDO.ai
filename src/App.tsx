@@ -736,7 +736,7 @@ export default function App() {
         setPendingPrompt('');
         setPendingSource('');
         setPendingAssetId('');
-        setNotice('');
+        setNotice('New chat started. Your uploaded media and saved reports remain in your account.');
         setSidebarOpen(false);
     }
 
@@ -1013,7 +1013,12 @@ export default function App() {
                                     <div className="media-chip">
                                         {media.kind === 'video' ? <Film size={15} /> : <Headphones size={15} />}
                                         <span>{media.name}<small>{media.sizeBytes ? formatBytes(media.sizeBytes) : 'Public link'} · {media.engine === 'gemini' ? 'Full media' : 'Sampled preview'}{media.duration ? ' · ' + formatDuration(media.duration) : ''}</small></span>
-                                        <button onClick={detachMedia} aria-label="Detach media from this conversation; uploaded media remains in your account" title="Detach from chat · keeps uploaded media"><X size={14} /></button>
+                                        <div className="media-chip-actions">
+                                            {media.engine === 'gemini' && media.assetId && !media.sourceUrl && (
+                                                <button className="media-chip-delete" onClick={() => setShowDeleteMediaConfirm(true)} disabled={mediaDeleting} title="Permanently delete uploaded media">Delete</button>
+                                            )}
+                                            <button onClick={detachMedia} aria-label="Detach media from this conversation; uploaded media remains in your account" title="Detach from chat · keeps uploaded media"><X size={14} /></button>
+                                        </div>
                                     </div>
                                     {videoUrl && <video className="video-preview" src={videoUrl} controls playsInline />}
                                 </div>
