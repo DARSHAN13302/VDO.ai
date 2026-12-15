@@ -1010,11 +1010,11 @@ export const handler = router({
         const assetUpdate = db.tx.update('media_usage', [{
           id: assetId, record, if: condition,
         }], { patch: true });
-        if (stageOriginal && finalChunk) {
+        if (stageOriginal) {
           const retentionUpdate = db.tx.update(FORENSICS_RETENTION_TABLE, [{
             id: assetId,
             record: {
-              sourceUploadCompletedAt: updatedAt,
+              ...(finalChunk ? { sourceUploadCompletedAt: updatedAt } : {}),
               expiresAt: new Date(Date.parse(updatedAt) + FORENSICS_SOURCE_RETENTION_DAYS * 86400000).toISOString(),
             },
             if: { ownerId: user!.userId, assetId, sourceStoragePrefix: sourcePrefix, type: 'forensics_retention_item' },
