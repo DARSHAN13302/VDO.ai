@@ -31,7 +31,7 @@ jobs:
           count="$(jq 'length' "$report")"
           if [ "$count" -gt 0 ]; then
             echo "::error::Gitleaks found $count historical match(es). Only redacted rule, file, line and commit metadata follows."
-            jq -r '.[] | "rule=\(.RuleID // "unknown") file=\(.File // "unknown") line=\(.StartLine // 0) commit=\((.Commit // "unknown")[0:12])"' "$report"
+            jq -r '.[] | "rule=\(.RuleID // "unknown") file=\(.File // "unknown") line=\(.StartLine // 0) commit=\((.Commit // "unknown")[0:12]) fingerprint=\(.Fingerprint // "unknown")"' "$report"
             rm -f "$report"
             exit 1
           fi
