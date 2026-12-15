@@ -12,6 +12,7 @@ This FastAPI service runs the repository's existing FFprobe inventory analyzer b
 - Reassembles the file on disk, verifies the overall SHA-256, then runs the existing FFprobe analyzer.
 - Verifies the source hash remained stable during FFprobe inspection.
 - Returns the complete report to the authenticated VDO.ai result callback and deletes the temporary local media file.
+- The runtime container contains a statically linked **FFprobe 9.1-only** binary built from the official FFmpeg source release. The Docker build verifies the upstream PGP signature against FFmpeg's pinned release-key fingerprint before compilation. It includes demuxers and parsers for local file inventory, but disables FFmpeg/FFplay, decoders, encoders, filters, muxers, hardware devices and network protocols. The worker downloads media through the authenticated AppDeploy gateway; FFprobe receives only the local staged file path.
 - Supports status checks and cancellation requests. During active inspection the worker polls the cancellation state while FFprobe runs, terminates the child process on request, removes temporary media and does not publish a stale report. Callback-failed reports can also be cancelled and removed from the worker volume.
 
 ## API
@@ -76,7 +77,7 @@ Use exactly one Uvicorn worker per container. The entrypoint initializes the mou
 ## Security and operational limitations
 
 - The worker does not accept arbitrary filesystem paths or caller-supplied shell commands.
-- Media containers, tags and stream metadata are untrusted input. FFprobe runs as an unprivileged user in a constrained container; production still needs patched FFmpeg builds, hardened seccomp/AppArmor, egress policy, disk quotas, resource limits and monitoring.
+- Media containers, tags and stream metadata are untrusted input. The runtime uses the signed upstream FFprobe 9.1 build with network protocols, decoders, encoders, filters and muxers disabled; it runs as an unprivileged user in a constrained container. Keep the base image and FFprobe release current, and add hardened seccomp/AppArmor, egress policy, disk quotas, resource limits and monitoring before production use.
 - The service does not decrypt DRM, guess keys, extract arbitrary attachments, detect steganography, determine deepfakes, or certify authenticity.
 - The application-maintained event log is not a certified or independently tamper-proof forensic chain of custody.
 - A SHA-256 match establishes byte consistency between upload, transfer and inspection; it does not establish that the recording itself is genuine.
