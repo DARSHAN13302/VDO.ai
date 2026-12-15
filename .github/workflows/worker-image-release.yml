@@ -120,14 +120,14 @@ jobs:
         run: cosign sign --yes "$IMAGE_NAME@${{ steps.publish.outputs.digest }}"
 
       - name: Attest SLSA build provenance to GHCR
-        uses: actions/attest@v4
+        uses: actions/attest@v4.2.2
         with:
           subject-name: ${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.publish.outputs.digest }}
           push-to-registry: true
 
       - name: Attest the CycloneDX SBOM to GHCR
-        uses: actions/attest@v4
+        uses: actions/attest@v4.2.2
         with:
           subject-name: ${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.publish.outputs.digest }}
@@ -135,7 +135,7 @@ jobs:
           push-to-registry: true
 
       - name: Upload the release SBOM
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: vdoai-worker-sbom-${{ steps.release.outputs.tag }}
           path: worker-sbom.cdx.json
