@@ -10,6 +10,7 @@ This repository includes a PR-triggered security workflow at `.github/workflows/
 | JavaScript SCA | `npm audit` | Direct/transitive dependencies resolved from the current package.json ranges for the audit run; fail on high/critical advisories |
 | Python SCA | `pip-audit` 2.10.1 | Worker requirements against the Python advisory database |
 | SAST | GitHub CodeQL Action v4 | JavaScript/TypeScript and Python source |
+| Workflow lint | actionlint 1.7.12 | All GitHub Actions YAML, expressions and embedded shell checks |
 
 The workflow uses read-only repository access for ordinary jobs. CodeQL receives only the additional `security-events: write` permission required to publish analysis results. Do not add production secrets to PR workflows.
 
