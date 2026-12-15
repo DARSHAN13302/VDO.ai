@@ -1,6 +1,9 @@
 name: VDO.ai worker image release
 
 on:
+  push:
+    paths:
+      - ".github/workflows/worker-image-release.yml"
   pull_request:
     paths:
       - ".github/workflows/worker-image-release.yml"
