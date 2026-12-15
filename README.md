@@ -73,7 +73,7 @@ python workers/media_forensics/analyze.py /path/to/video.mp4 --output report.jso
 python -m unittest discover -s workers/media_forensics -v
 ```
 
-See [the worker README](workers/media_forensics/README.md) for Docker instructions and limitations. See [the worker image release guide](docs/WORKER_IMAGE_RELEASE.md) and [Railway deployment guide](docs/RAILWAY_WORKER_DEPLOYMENT.md) for the separate asynchronous FFprobe service.
+See [the worker README](workers/media_forensics/README.md) for Docker instructions and limitations. See [the Railway deployment guide](docs/RAILWAY_WORKER_DEPLOYMENT.md) for the separate asynchronous FFprobe service.
 
 ## Local development
 
