@@ -197,7 +197,7 @@ class JobStore:
                            (utc_now(), job_id))
                 result = "cancelled"
             elif status == "callback_failed":
-                db.execute("UPDATE jobs SET status='cancelled',stage='cancelled',cancel_requested=1,updated_at=? WHERE job_id=?",
+                db.execute("UPDATE jobs SET status='cancelled',stage='cancelled',updated_at=? WHERE job_id=?",
                            (utc_now(), job_id))
                 result = "cancelled"
             elif status in {"completed", "failed", "cancelled", "expired", "callback_expired"}:
@@ -464,7 +464,13 @@ class ForensicsRunner:
                         "sourceBytes": total_bytes, "verifiedChunkCount": payload["chunk_count"],
                         "report": report,
                     })
+            except MediaInspectionCancelled:
+                raise
             except Exception:
+                if self.store.is_cancelled(job_id):
+                    self.store.update(job_id, status="cancelled", stage="cancelled", clear_error=True)
+                    report_path.unlink(missing_ok=True)
+                    return
                 # Preserve the completed report so callback delivery can be retried
                 # without downloading or inspecting the source a second time.
                 self.store.update(
@@ -551,6 +557,9 @@ class ForensicsRunner:
                 or verified_chunks != payload["chunk_count"]
                 or acquisition.get("all_chunk_hashes_verified") is not True):
                 raise ValueError("callback_report_integrity_invalid")
+            if self.store.is_cancelled(job_id):
+                report_path.unlink(missing_ok=True)
+                return {"job_id": job_id, "status": "cancelled", "retried": False}
             with self._client() as client:
                 self._callback(client, payload, {
                     "jobId": job_id,
@@ -560,6 +569,9 @@ class ForensicsRunner:
                     "verifiedChunkCount": verified_chunks,
                     "report": report,
                 })
+            if self.store.is_cancelled(job_id):
+                report_path.unlink(missing_ok=True)
+                return {"job_id": job_id, "status": "cancelled", "retried": False}
             self.store.update(
                 job_id, status="completed", stage="completed",
                 progress_bytes=source_bytes, clear_error=True,
