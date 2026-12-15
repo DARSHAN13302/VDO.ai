@@ -434,7 +434,8 @@ export default function App() {
                     : status === 'failed'
                         ? 'The scan had already failed. Your uploaded media remains in your account.'
                         : 'Cancellation requested. FFprobe is stopping; your uploaded media remains in your account.');
-            await refreshForensicsStatus(current.assetId);
+            // The status-polling effect follows the updated job state. Avoid a
+            // second request racing with a detach or a newly selected media asset.
         } catch (err) {
             setForensicsError(getUserFacingError(err, 'The scan could not be cancelled yet. Refresh status and retry.'));
         } finally {
