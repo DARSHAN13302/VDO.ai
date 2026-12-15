@@ -20,8 +20,8 @@ All /v1 routes require Authorization: Bearer VDOAI_WORKER_SHARED_SECRET. The que
 
 - GET /healthz — liveness.
 - GET /readyz — readiness; checks authentication configuration, FFprobe availability, a live worker thread, SQLite readability and writable data/work/report directories.
-- GET /v1/metrics — authenticated aggregate queue counts, byte totals, oldest queued age, volume usage and process uptime; no job or asset identifiers are exposed.
-- POST /v1/jobs — enqueue an idempotent job; returns HTTP 202.
+- GET /v1/metrics — authenticated aggregate queue counts, byte totals, oldest queued age, configured admission limits, volume usage and process uptime; no job or asset identifiers are exposed.
+- POST /v1/jobs — enqueue an idempotent job; returns HTTP 202, or HTTP 429 with `Retry-After: 30` when bounded queue capacity is exhausted. Existing idempotent job submissions remain safe when the queue is full.
 - GET /v1/jobs/{job_id} — read status and progress.
 - POST /v1/jobs/{job_id}/retry-callback — retry delivery of a saved success report or sanitized failure result without rerunning FFprobe.
 - DELETE /v1/jobs/{job_id} — cancel queued work or request cancellation of running work.
@@ -68,6 +68,8 @@ Check readiness with GET http://localhost:8080/readyz. The worker needs outbound
 - VDOAI_STORAGE_HOST_SUFFIXES — allowed HTTPS object-storage suffixes; defaults to .amazonaws.com,.appdeploy.ai.
 - VDOAI_CALLBACK_REPORT_RETENTION_SECONDS — how long a locally saved report is retained when callback delivery remains failed; defaults to 604800 seconds (7 days), with a one-hour minimum.
 - VDOAI_TERMINAL_JOB_RETENTION_SECONDS — how long terminal SQLite job rows are retained; defaults to 2592000 seconds (30 days), with a one-hour minimum.
+- VDOAI_MAX_PENDING_JOBS — maximum queued plus currently running jobs; defaults to 100.
+- VDOAI_MAX_PENDING_BYTES — maximum combined bytes represented by queued plus running jobs; defaults to 10737418240 (10 GiB), with a minimum equal to the per-job size cap.
 
 Use exactly one Uvicorn worker per container. The entrypoint initializes the mounted data directories and, when a platform starts the container as root for volume permissions, drops to UID 10001 before launching Uvicorn and FFprobe. For Railway, set `RAILWAY_RUN_UID=0` so the entrypoint can initialize the root-mounted volume; do not remove the privilege drop. See [the Railway worker deployment guide](../../docs/RAILWAY_WORKER_DEPLOYMENT.md). The SQLite-backed queue serializes claims across process restarts when the same persistent volume is retained. For horizontal scale, migrate the queue to a shared durable database/queue and use one worker process per isolated volume.
 
