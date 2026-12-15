@@ -1263,6 +1263,9 @@ export const handler = router({
           body: JSON.stringify(requestBody),
         }, 60000);
         if (!response.ok) {
+          if (response.status === 429) {
+            throw new Error('worker_queue_full');
+          }
           const detail = (await response.text().catch(() => '')).slice(0, 200);
           throw new Error('Worker rejected the job (' + response.status + '). ' + detail);
         }
@@ -1271,9 +1274,10 @@ export const handler = router({
         return json({ jobId, status: 'queued', stage: 'queued' }, 202);
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : 'Worker dispatch failed.';
+        const queueFull = detail === 'worker_queue_full';
         await db.tx.update('media_usage', [{
           id: jobId,
-          record: { status: 'failed', stage: 'failed', errorCode: 'worker_dispatch_failed', updatedAt: new Date().toISOString() },
+          record: { status: 'failed', stage: 'failed', errorCode: queueFull ? 'worker_queue_full' : 'worker_dispatch_failed', updatedAt: new Date().toISOString() },
           if: { ownerId: user!.userId, assetId },
         }], { patch: true });
         await db.tx.update('media_usage', [{
@@ -1281,6 +1285,9 @@ export const handler = router({
           record: { forensicsStatus: 'failed', updatedAt: new Date().toISOString() },
           if: { ownerId: user!.userId, forensicsJobId: jobId },
         }], { patch: true });
+        if (queueFull) {
+          return error('The media-forensics queue is busy. Please retry shortly.', 429);
+        }
         return error('The FFprobe worker could not accept this job. ' + detail.slice(0, 240), 503);
       }
     },
