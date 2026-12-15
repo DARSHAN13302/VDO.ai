@@ -430,7 +430,9 @@ class WorkerServiceTests(unittest.TestCase):
         store.enqueue(self.payload())
         store.update(JOB_ID, status="callback_failed", stage="callback_failed",
                      error_code="result_callback_failed")
-        report = fake_report(self.data_dir / "source.media")
+        source_fixture = self.data_dir / "source.media"
+        source_fixture.write_bytes(CHUNK)
+        report = fake_report(source_fixture)
         report["acquisition"] = {
             "verified_chunk_count": 1,
             "all_chunk_hashes_verified": True,
