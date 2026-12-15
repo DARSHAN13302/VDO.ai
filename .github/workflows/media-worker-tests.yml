@@ -116,10 +116,8 @@ jobs:
         shell: bash
         run: |
           protocols="$(docker run --rm --entrypoint ffprobe vdoai-forensics-ci -protocols)"
-          grep -Eq '^[[:space:]]+file
- <<< "$protocols"
-          if grep -Eq '^[[:space:]]+https?
- <<< "$protocols"; then
+          grep -Eq '^[[:space:]]+file$' <<< "$protocols"
+          if grep -Eq '^[[:space:]]+https?$' <<< "$protocols"; then
             echo "::error::Network protocols must not be enabled in the FFprobe runtime."
             exit 1
           fi
