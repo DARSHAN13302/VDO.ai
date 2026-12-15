@@ -9,7 +9,7 @@ from unittest.mock import patch
 from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
-from app import ForensicsRunner, JobStore, Settings, create_app, _worker_loop
+from app import ForensicsRunner, JobStore, QueueCapacityError, Settings, create_app, _worker_loop
 
 SECRET = "vdoai-test-secret-that-is-at-least-32-bytes"
 JOB_ID = "forensics_11111111111111111111111111111111"
@@ -136,6 +136,31 @@ class WorkerServiceTests(unittest.TestCase):
             response = client.post("/v1/jobs", json=self.payload())
         self.assertEqual(response.status_code, 401)
 
+    def test_queue_capacity_rejects_new_work_without_blocking_idempotent_retries(self):
+        store = JobStore(self.data_dir)
+        row, created = store.enqueue(self.payload(), max_pending_jobs=1, max_pending_bytes=1024)
+        self.assertTrue(created)
+        duplicate, duplicate_created = store.enqueue(
+            self.payload(), max_pending_jobs=1, max_pending_bytes=1024,
+        )
+        self.assertFalse(duplicate_created)
+        self.assertEqual(duplicate["job_id"], row["job_id"])
+        second = self.payload()
+        second["job_id"] = "forensics_33333333333333333333333333333333"
+        with self.assertRaises(QueueCapacityError):
+            store.enqueue(second, max_pending_jobs=1, max_pending_bytes=1024)
+
+    def test_queue_byte_budget_rejects_oversized_pending_total(self):
+        store = JobStore(self.data_dir)
+        payload = self.payload()
+        payload["total_bytes"] = 600
+        store.enqueue(payload, max_pending_jobs=10, max_pending_bytes=1000)
+        second = dict(payload)
+        second["job_id"] = "forensics_33333333333333333333333333333333"
+        second["asset_id"] = "asset_44444444444444444444444444444444"
+        with self.assertRaises(QueueCapacityError):
+            store.enqueue(second, max_pending_jobs=10, max_pending_bytes=1000)
+
     def test_job_submission_is_idempotent_but_rejects_payload_reuse(self):
         store = JobStore(self.data_dir)
         row, created = store.enqueue(self.payload())
@@ -147,6 +172,27 @@ class WorkerServiceTests(unittest.TestCase):
         changed["original_name"] = "different.mp4"
         with self.assertRaises(ValueError):
             store.enqueue(changed)
+
+    def test_api_returns_retryable_rate_limit_when_queue_is_full(self):
+        settings = Settings(
+            shared_secret=SECRET,
+            data_dir=self.data_dir,
+            allowed_gateway_hosts=frozenset({"api-v2.appdeploy.ai"}),
+            allowed_storage_suffixes=(".example.com",),
+            max_pending_jobs=1,
+            max_pending_bytes=1024,
+        )
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload(), max_pending_jobs=1, max_pending_bytes=1024)
+        app = create_app(settings, start_worker=False)
+        second = self.payload()
+        second["job_id"] = "forensics_33333333333333333333333333333333"
+        with TestClient(app) as client:
+            response = client.post("/v1/jobs", json=second,
+                headers={"Authorization": "Bearer " + SECRET})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers.get("retry-after"), "30")
+        self.assertIn("at capacity", response.json()["detail"])
 
     def test_invalid_gateway_host_is_rejected(self):
         app = create_app(self.settings, start_worker=False)
