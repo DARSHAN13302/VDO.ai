@@ -1,6 +1,6 @@
 # VDO.ai worker on Oracle Cloud Always Free
 
-This deployment target runs only the separate ARM64 FFmpeg/FFprobe worker. It does not replace or redeploy the existing AppDeploy application.
+This deployment target runs only the separate ARM64 FFprobe metadata worker. It does not replace or redeploy the existing AppDeploy application.
 
 ## Cost and reliability contract
 
@@ -44,7 +44,7 @@ If OCI reports Out of host capacity, do not upgrade or select a paid shape; try 
 
 This repository includes .github/workflows/oracle-worker-image-release.yml. After the deployment-preparation PR is merged, changes to the worker or release workflow on main automatically start a build on GitHub's public ARM64 runner. The workflow also supports manually versioned oracle-worker-vMAJOR.MINOR.PATCH tags. It only publishes source commits already reachable from main. Before publication it:
 
-- Builds for linux/arm64.
+- Builds for linux/arm64. The runtime uses an upstream FFprobe 9.1 binary compiled from the official source tarball after validating its PGP signature against the pinned release-key fingerprint; network protocols and decoding/encoding/filter/mux components are disabled.
 - Scans the local image for HIGH and CRITICAL vulnerabilities and secrets using Trivy.
 - Generates a CycloneDX SBOM.
 - Publishes to GHCR, signs the immutable digest with Cosign keyless signing, and attaches GitHub provenance/SBOM attestations.
