@@ -1,13 +1,15 @@
 from __future__ import annotations
 import hashlib
 import json
+import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
-from app import ForensicsRunner, JobStore, Settings, create_app
+from app import ForensicsRunner, JobStore, Settings, create_app, _worker_loop
 
 SECRET = "vdoai-test-secret-that-is-at-least-32-bytes"
 JOB_ID = "forensics_11111111111111111111111111111111"
@@ -84,6 +86,49 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertGreater(body["storage"]["free_bytes"], 0)
         self.assertNotIn(JOB_ID, json.dumps(body))
         self.assertNotIn(ASSET_ID, json.dumps(body))
+
+    def test_worker_loop_recovers_after_transient_queue_poll_error(self):
+        stop = threading.Event()
+
+        class FlakyStore:
+            attempts = 0
+
+            def claim_next(self):
+                self.attempts += 1
+                if self.attempts == 1:
+                    raise sqlite3.OperationalError("database is temporarily locked")
+                stop.set()
+                return None
+
+        store = FlakyStore()
+        _worker_loop(stop, store, runner=None, poll_seconds=0.001)
+        self.assertEqual(store.attempts, 2)
+
+    def test_worker_loop_reports_unexpected_job_crash_and_keeps_polling(self):
+        stop = threading.Event()
+        failure_codes = []
+
+        class OneJobStore:
+            calls = 0
+
+            def claim_next(self):
+                self.calls += 1
+                if self.calls == 1:
+                    return {"job_id": JOB_ID, "payload_json": json.dumps({"job_id": JOB_ID})}
+                stop.set()
+                return None
+
+        class BrokenRunner:
+            def process(self, job):
+                raise RuntimeError("internal implementation detail")
+
+            def _publish_failure(self, payload, error_code):
+                failure_codes.append(error_code)
+
+        store = OneJobStore()
+        _worker_loop(stop, store, BrokenRunner(), poll_seconds=0.001)
+        self.assertEqual(failure_codes, ["worker_internal_error"])
+        self.assertEqual(store.calls, 2)
 
     def test_api_requires_shared_token(self):
         app = create_app(self.settings, start_worker=False)
