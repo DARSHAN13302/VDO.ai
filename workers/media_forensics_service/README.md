@@ -16,7 +16,7 @@ This FastAPI service runs the repository's existing FFprobe inventory analyzer b
 
 ## API
 
-All /v1 routes require Authorization: Bearer VDOAI_WORKER_SHARED_SECRET.
+All /v1 routes require Authorization: Bearer VDOAI_WORKER_SHARED_SECRET. The queue loop retries transient polling failures with bounded exponential backoff; an unexpected job crash is reported with a sanitized `worker_internal_error` code so the background thread can continue serving later jobs.
 
 - GET /healthz — liveness.
 - GET /readyz — readiness; checks authentication configuration, FFprobe availability, a live worker thread, SQLite readability and writable data/work/report directories.
