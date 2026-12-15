@@ -60,6 +60,10 @@ class WorkerMaintenanceTests(unittest.TestCase):
         self.assertEqual(result["job_count"], 1)
         self.assertEqual(result["report_count"], 1)
 
+        # The restored archive itself contains only the standalone snapshot. Opening
+        # the queue below switches SQLite into WAL mode and may create sidecar files.
+        self.assertFalse((restored / "jobs.sqlite3-wal").exists())
+        self.assertFalse((restored / "jobs.sqlite3-shm").exists())
         recovered = JobStore(restored)
         self.assertEqual(recovered.get(JOB_ID)["status"], "queued")
         self.assertEqual(
@@ -67,7 +71,6 @@ class WorkerMaintenanceTests(unittest.TestCase):
             self.report_path.read_text(encoding="utf-8"),
         )
         self.assertFalse((restored / "work").exists())
-        self.assertFalse((restored / "jobs.sqlite3-wal").exists())
 
     def test_restore_refuses_to_overwrite_existing_data(self):
         archive = self.root / "worker-state.tar.gz"
