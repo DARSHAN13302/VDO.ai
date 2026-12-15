@@ -28,6 +28,8 @@ JOB_ID_RE = re.compile(r"^forensics_[a-f0-9]{32}$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 MAX_CHUNK_BYTES = 3 * 1024 * 1024
 MAX_JOB_BYTES = 1536 * 1024 * 1024
+DEFAULT_MAX_PENDING_JOBS = 100
+DEFAULT_MAX_PENDING_BYTES = 10 * 1024 * 1024 * 1024
 MAX_CHUNKS = (MAX_JOB_BYTES + MAX_CHUNK_BYTES - 1) // MAX_CHUNK_BYTES
 
 
@@ -56,6 +58,8 @@ class Settings:
     report_retention_seconds: int = field(default_factory=lambda: max(3600, int(os.environ.get("VDOAI_CALLBACK_REPORT_RETENTION_SECONDS", str(7 * 86400)))))
     terminal_job_retention_seconds: int = field(default_factory=lambda: max(3600, int(os.environ.get("VDOAI_TERMINAL_JOB_RETENTION_SECONDS", str(30 * 86400)))))
     retention_interval_seconds: float = 3600.0
+    max_pending_jobs: int = field(default_factory=lambda: max(1, int(os.environ.get("VDOAI_MAX_PENDING_JOBS", str(DEFAULT_MAX_PENDING_JOBS)))))
+    max_pending_bytes: int = field(default_factory=lambda: max(MAX_JOB_BYTES, int(os.environ.get("VDOAI_MAX_PENDING_BYTES", str(DEFAULT_MAX_PENDING_BYTES)))))
 
 
 class JobCreate(BaseModel):
@@ -80,6 +84,10 @@ class JobCreate(BaseModel):
             raise ValueError("The configured upload chunk size is not supported.")
         validate_gateway_url(self.source_gateway_url, settings.allowed_gateway_hosts)
         validate_gateway_url(self.result_callback_url, settings.allowed_gateway_hosts)
+
+
+class QueueCapacityError(RuntimeError):
+    """Raised when bounded queue admission limits would be exceeded."""
 
 
 class JobStore:
@@ -114,20 +122,33 @@ class JobStore:
     def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return dict(row) if row else None
 
-    def enqueue(self, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    def enqueue(self, payload: dict[str, Any], *, max_pending_jobs: int = DEFAULT_MAX_PENDING_JOBS,
+                max_pending_bytes: int = DEFAULT_MAX_PENDING_BYTES) -> tuple[dict[str, Any], bool]:
         job_id = payload["job_id"]
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         now = utc_now()
+        incoming_bytes = int(payload["total_bytes"])
         with self._connect() as db:
+            # Serialize capacity checks and insertion so concurrent submitters cannot
+            # all pass against the same stale queue snapshot.
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             if row:
                 if row["payload_json"] != serialized:
                     raise ValueError("Job ID already exists with different source metadata.")
                 return self._row(row) or {}, False
+            capacity = db.execute(
+                "SELECT COUNT(*) AS job_count, COALESCE(SUM(total_bytes), 0) AS total_bytes "
+                "FROM jobs WHERE status IN ('queued','running')"
+            ).fetchone()
+            pending_jobs = int(capacity["job_count"])
+            pending_bytes = int(capacity["total_bytes"])
+            if pending_jobs >= max_pending_jobs or pending_bytes + incoming_bytes > max_pending_bytes:
+                raise QueueCapacityError("The worker queue is at capacity. Retry after pending jobs complete.")
             db.execute("""INSERT INTO jobs
                 (job_id,asset_id,payload_json,status,stage,progress_bytes,total_bytes,attempts,created_at,updated_at)
                 VALUES (?,?,?,'queued','queued',0,?,0,?,?)""",
-                (job_id, payload["asset_id"], serialized, payload["total_bytes"], now, now))
+                (job_id, payload["asset_id"], serialized, incoming_bytes, now, now))
             row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             return self._row(row) or {}, True
 
@@ -248,13 +269,19 @@ class JobStore:
             if created_at.tzinfo is None:
                 created_at = created_at.replace(tzinfo=timezone.utc)
             oldest_age = max(0, int((current - created_at).total_seconds()))
+        queued_jobs = counts.get("queued", 0)
+        active_jobs = counts.get("running", 0)
+        queued_bytes = bytes_by_status.get("queued", 0)
+        active_bytes = bytes_by_status.get("running", 0)
         return {
             "jobs_total": sum(counts.values()),
-            "queue_depth": counts.get("queued", 0),
-            "active_jobs": counts.get("running", 0),
+            "queue_depth": queued_jobs,
+            "active_jobs": active_jobs,
+            "pending_jobs": queued_jobs + active_jobs,
             "status_counts": counts,
-            "queued_bytes": bytes_by_status.get("queued", 0),
-            "active_bytes": bytes_by_status.get("running", 0),
+            "queued_bytes": queued_bytes,
+            "active_bytes": active_bytes,
+            "pending_bytes": queued_bytes + active_bytes,
             "oldest_queued_age_seconds": oldest_age,
         }
 
@@ -662,7 +689,11 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
             LOG.warning("Worker metrics are unavailable: %s", type(exc).__name__)
             raise HTTPException(status_code=503, detail="Worker metrics are temporarily unavailable.") from exc
         return {
-            "queue": queue,
+            "queue": {
+                **queue,
+                "max_pending_jobs": configuration.max_pending_jobs,
+                "max_pending_bytes": configuration.max_pending_bytes,
+            },
             "storage": {
                 "total_bytes": disk.total,
                 "used_bytes": disk.used,
@@ -676,7 +707,17 @@ def create_app(settings: Settings | None = None, *, inspector: Callable[..., dic
         require_worker_token(authorization)
         try:
             request.validate_manifest(configuration)
-            row, created = store.enqueue(request.model_dump())
+            row, created = store.enqueue(
+                request.model_dump(),
+                max_pending_jobs=configuration.max_pending_jobs,
+                max_pending_bytes=configuration.max_pending_bytes,
+            )
+        except QueueCapacityError as exc:
+            raise HTTPException(
+                status_code=429,
+                detail="Worker queue is at capacity. Retry after pending jobs complete.",
+                headers={"Retry-After": "30"},
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"job_id": request.job_id, "status": row["status"], "created": created}
