@@ -2,8 +2,14 @@ name: VDO.ai Oracle ARM64 worker release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "oracle-worker-v*"
+    paths:
+      - "workers/media_forensics/**"
+      - "workers/media_forensics_service/**"
+      - ".github/workflows/oracle-worker-image-release.yml"
   workflow_dispatch:
 
 permissions:
@@ -45,13 +51,14 @@ jobs:
         id: release
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             if [[ ! "$GITHUB_REF_NAME" =~ ^oracle-worker-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "::error::Use an oracle-worker-vMAJOR.MINOR.PATCH tag."
               exit 1
             fi
             tag="${GITHUB_REF_NAME#oracle-worker-}"
           else
+            # Reviewed main pushes and manual dispatches get an immutable source-SHA tag.
             tag="oracle-sha-${GITHUB_SHA:0:12}"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -105,12 +112,17 @@ jobs:
         id: publish
         shell: bash
         run: |
-          docker tag "$IMAGE_NAME:${{ steps.release.outputs.tag }}" \
-            "$IMAGE_NAME:oracle-sha-${{ steps.release.outputs.short_sha }}"
-          docker push "$IMAGE_NAME:${{ steps.release.outputs.tag }}"
-          docker push "$IMAGE_NAME:oracle-sha-${{ steps.release.outputs.short_sha }}"
+          source_tag="$IMAGE_NAME:${{ steps.release.outputs.tag }}"
+          immutable_tag="$IMAGE_NAME:oracle-sha-${{ steps.release.outputs.short_sha }}"
+          if [[ "$source_tag" != "$immutable_tag" ]]; then
+            docker tag "$source_tag" "$immutable_tag"
+          fi
+          docker push "$source_tag"
+          if [[ "$source_tag" != "$immutable_tag" ]]; then
+            docker push "$immutable_tag"
+          fi
           digest="$(docker image inspect --format='{{index .RepoDigests 0}}' \
-            "$IMAGE_NAME:${{ steps.release.outputs.tag }}" | sed 's/.*@//')"
+            "$source_tag" | sed 's/.*@//')"
           if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "::error::Could not resolve an immutable GHCR image digest."
             exit 1
