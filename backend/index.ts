@@ -50,6 +50,7 @@ type ForensicsJobRecord = {
   reportSummary?: Record<string, unknown>;
   errorCode?: string;
   sourceCleanupStatus?: string;
+  cancelRequestedAt?: string;
 };
 type ForensicsRetentionRecord = {
   id: string;
@@ -293,7 +294,7 @@ function expectedChunkLength(totalBytes: number, index: number): number {
 }
 
 function isActiveForensicsStatus(status: string): boolean {
-  return ['queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed'].includes(status);
+  return ['queued', 'running', 'downloading', 'inspecting', 'publishing', 'callback_failed', 'cancel_requested'].includes(status);
 }
 
 export const cleanupForensicsRetentionHandler = async (event: {
@@ -1292,6 +1293,77 @@ export const handler = router({
       }
     },
   ],
+  'POST /api/media/forensics/cancel': [
+    requireAuth(),
+    async ({ body, user }) => {
+      const payload = (body ?? {}) as { assetId?: string };
+      const assetId = typeof payload.assetId === 'string' ? payload.assetId : '';
+      if (!isValidAssetId(assetId)) return error('Invalid media reference.', 400);
+      const asset = await getOwnedAsset(assetId, user!.userId);
+      if (!asset) return error('Media record not found for this account.', 404);
+      if (!asset.forensicsJobId) return error('No forensic scan exists for this media.', 404);
+      const [job] = await db.get<ForensicsJobRecord>('media_usage', [asset.forensicsJobId], { consistent: true });
+      if (!job || job.assetId !== assetId || job.ownerId !== user!.userId) {
+        return error('Forensics job not found for this account.', 404);
+      }
+      if (!isActiveForensicsStatus(job.status)) {
+        return json({ jobId: job.jobId, status: job.status, cancelled: job.status === 'cancelled' });
+      }
+      const config = await readForensicsWorkerConfig();
+      if (!config) return error('The media-forensics worker is not configured.', 503);
+
+      const requestedAt = job.cancelRequestedAt || new Date().toISOString();
+      const [marked] = await db.tx.update('media_usage', [{
+        id: job.jobId,
+        record: {
+          status: 'cancel_requested',
+          stage: 'cancel_requested',
+          cancelRequestedAt: requestedAt,
+          updatedAt: new Date().toISOString(),
+        },
+        if: { ownerId: user!.userId, assetId, status: job.status },
+      }], { patch: true });
+      if (!marked) return error('The scan state changed. Refresh and retry cancellation.', 409);
+      const [assetMarked] = await db.tx.update('media_usage', [{
+        id: assetId,
+        record: { forensicsStatus: 'cancel_requested', updatedAt: new Date().toISOString() },
+        if: { ownerId: user!.userId, forensicsJobId: job.jobId, type: 'media_asset' },
+      }], { patch: true });
+      if (!assetMarked) return error('The media state changed while cancellation was requested. Refresh the scan status.', 409);
+
+      try {
+        const response = await fetchTimed(config.workerUrl + '/v1/jobs/' + encodeURIComponent(job.jobId), {
+          method: 'DELETE',
+          headers: { Authorization: 'Bearer ' + config.sharedSecret },
+        }, 15000);
+        if (!response.ok) {
+          return error('Cancellation was recorded, but the worker has not confirmed it yet. The status check will retry the stop request.', 503);
+        }
+        const remote = await response.json() as Record<string, unknown>;
+        const remoteStatus = typeof remote.status === 'string' ? remote.status : 'cancel_requested';
+        const finalStatus = ['cancelled', 'completed', 'failed', 'expired'].includes(remoteStatus)
+          ? remoteStatus : 'cancel_requested';
+        await db.tx.update('media_usage', [{
+          id: job.jobId,
+          record: { status: finalStatus, stage: finalStatus, updatedAt: new Date().toISOString() },
+          if: { ownerId: user!.userId, assetId, cancelRequestedAt: requestedAt },
+        }], { patch: true });
+        await db.tx.update('media_usage', [{
+          id: assetId,
+          record: { forensicsStatus: finalStatus, updatedAt: new Date().toISOString() },
+          if: { ownerId: user!.userId, forensicsJobId: job.jobId, type: 'media_asset' },
+        }], { patch: true });
+        return json({
+          jobId: job.jobId,
+          status: finalStatus,
+          cancelled: finalStatus === 'cancelled',
+          mediaDeleted: false,
+        });
+      } catch {
+        return error('Cancellation is recorded, but the worker could not be reached. Refresh the scan status to retry.', 503);
+      }
+    },
+  ],
   'POST /api/media/forensics/status': [
     requireAuth(),
     async ({ body, user }) => {
@@ -1319,7 +1391,20 @@ export const handler = router({
             let remoteStatus = typeof remote.status === 'string' ? remote.status : status;
             let remoteStage = typeof remote.stage === 'string' ? remote.stage : stage;
             let remoteProgress = Number(remote.progress_bytes);
-            if (remoteStatus === 'callback_failed') {
+            if (job.cancelRequestedAt && !['cancelled', 'completed', 'failed', 'expired'].includes(remoteStatus)) {
+              // Keep retrying the stop request if a prior network failure prevented
+              // the worker from receiving cancellation.
+              const stop = await fetchTimed(config.workerUrl + '/v1/jobs/' + encodeURIComponent(job.jobId), {
+                method: 'DELETE',
+                headers: { Authorization: 'Bearer ' + config.sharedSecret },
+              }, 12000);
+              if (stop.ok) {
+                const stopped = await stop.json() as Record<string, unknown>;
+                remoteStatus = typeof stopped.status === 'string' ? stopped.status : 'cancel_requested';
+                remoteStage = remoteStatus;
+              }
+            }
+            if (remoteStatus === 'callback_failed' && !job.cancelRequestedAt) {
               // Retry the already-created report from the worker's persistent disk;
               // do not re-download or re-run FFprobe just because callback delivery failed.
               const retry = await fetchTimed(
@@ -1443,6 +1528,7 @@ export const handler = router({
       }
       const [job] = await db.get<ForensicsJobRecord>('media_usage', [jobId], { consistent: true });
       if (!job || job.type !== 'media_forensics_job' || !isActiveForensicsStatus(job.status)
+        || job.cancelRequestedAt || job.status === 'cancel_requested'
         || chunkIndex >= job.chunkCount || !job.sourceStoragePrefix) {
         return error('Source chunk is not available for this job.', 404);
       }
@@ -1483,6 +1569,9 @@ export const handler = router({
       }
       if (job.status === 'failed' && payload.status === 'failed') {
         return json({ stored: true, status: 'failed', duplicate: true });
+      }
+      if (job.cancelRequestedAt || job.status === 'cancel_requested') {
+        return error('This forensic job is being cancelled; its result callback is no longer accepted.', 409);
       }
       if (!isActiveForensicsStatus(job.status)) {
         return error('This forensic job is no longer active; its source-retention window may have expired.', 409);
