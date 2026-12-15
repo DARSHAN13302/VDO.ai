@@ -377,7 +377,10 @@ export const cleanupForensicsRetentionHandler = async (event: {
             },
           }], { patch: true }));
         }
-        if (freezeOperations.length) await db.transact(freezeOperations);
+        if (freezeOperations.length) {
+          const frozen = await db.transact(freezeOperations);
+          if (frozen.some(result => !result[0])) throw new Error('retention_state_changed');
+        }
         if (expireActiveJob && workerConfig) {
           await fetchTimed(workerConfig.workerUrl + '/v1/jobs/' + encodeURIComponent(job!.jobId), {
             method: 'DELETE',
@@ -444,7 +447,8 @@ export const cleanupForensicsRetentionHandler = async (event: {
           }], { patch: true }));
         }
         operations.push(db.tx.delete(FORENSICS_RETENTION_TABLE, [item.__appdeploy_ddb_id]));
-        await db.transact(operations);
+        const committed = await db.transact(operations);
+        if (committed.some(result => !result[0])) throw new Error('retention_commit_incomplete');
         cleaned += 1;
       } catch (cleanupError) {
         failed += 1;
@@ -1228,7 +1232,10 @@ export const handler = router({
           record: { expiresAt: new Date(Date.now() + FORENSICS_SOURCE_RETENTION_DAYS * 86400000).toISOString() },
           if: { ownerId: user!.userId, assetId, sourceStoragePrefix: sourcePrefix, type: 'forensics_retention_item' },
         }], { patch: true });
-        await db.transact([addJob, linkJob, extendSourceRetention]);
+        const [jobAdded, assetLinked, sourceDeadlineExtended] = await db.transact([addJob, linkJob, extendSourceRetention]);
+        if (!jobAdded[0] || !assetLinked[0] || !sourceDeadlineExtended[0]) {
+          return error('The source-retention record changed before the scan could be safely queued. Re-upload the media if its staged original has expired.', 409);
+        }
       } catch {
         return error('Could not create a unique forensics job for this asset. Refresh and retry.', 409);
       }
