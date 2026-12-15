@@ -37,7 +37,7 @@ PowerShell:
 $env:VDOAI_WORKER_SHARED_SECRET = "<set-a-random-secret-of-at-least-32-characters>"
 docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics .
 docker volume create vdoai-forensics-data
-docker run --rm -p 8080:8080 -e VDOAI_WORKER_SHARED_SECRET=$env:VDOAI_WORKER_SHARED_SECRET -e VDOAI_APPDEPLOY_API_HOSTS=api-v2.appdeploy.ai -v vdoai-forensics-data:/data --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 2g --cpus 2 vdoai-forensics
+docker run --rm --user 0:0 -p 8080:8080 -e VDOAI_WORKER_SHARED_SECRET=$env:VDOAI_WORKER_SHARED_SECRET -e VDOAI_APPDEPLOY_API_HOSTS=api-v2.appdeploy.ai -v vdoai-forensics-data:/data --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges --pids-limit 64 --memory 2g --cpus 2 vdoai-forensics
 ```
 
 Linux/macOS:
@@ -46,12 +46,13 @@ Linux/macOS:
 export VDOAI_WORKER_SHARED_SECRET='set-a-random-secret-of-at-least-32-characters'
 docker build -f workers/media_forensics_service/Dockerfile -t vdoai-forensics .
 docker volume create vdoai-forensics-data
-docker run --rm -p 8080:8080 \
+docker run --rm --user 0:0 -p 8080:8080 \
   -e VDOAI_WORKER_SHARED_SECRET="$VDOAI_WORKER_SHARED_SECRET" \
   -e VDOAI_APPDEPLOY_API_HOSTS=api-v2.appdeploy.ai \
   -v vdoai-forensics-data:/data \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m \
-  --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 \
+  --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+  --security-opt no-new-privileges --pids-limit 64 \
   --memory 2g --cpus 2 \
   vdoai-forensics
 ```
@@ -67,7 +68,7 @@ Check readiness with GET http://localhost:8080/readyz. The worker needs outbound
 - VDOAI_CALLBACK_REPORT_RETENTION_SECONDS — how long a locally saved report is retained when callback delivery remains failed; defaults to 604800 seconds (7 days), with a one-hour minimum.
 - VDOAI_TERMINAL_JOB_RETENTION_SECONDS — how long terminal SQLite job rows are retained; defaults to 2592000 seconds (30 days), with a one-hour minimum.
 
-Use exactly one Uvicorn worker per container. The SQLite-backed queue serializes claims across process restarts when the same persistent volume is retained. For horizontal scale, migrate the queue to a shared durable database/queue and use one worker process per isolated volume.
+Use exactly one Uvicorn worker per container. The entrypoint initializes the mounted data directories and, when a platform starts the container as root for volume permissions, drops to UID 10001 before launching Uvicorn and FFprobe. The SQLite-backed queue serializes claims across process restarts when the same persistent volume is retained. For horizontal scale, migrate the queue to a shared durable database/queue and use one worker process per isolated volume.
 
 ## Security and operational limitations
 
