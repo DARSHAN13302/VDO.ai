@@ -76,7 +76,8 @@ The UI must make the lifecycle of media explicit and prevent accidental data los
 2. Starting a new chat does not call media deletion.
 3. Signing out does not delete provider media, original chunks or reports.
 4. Cancelling a delete confirmation leaves all data intact.
-5. A failed deletion leaves the UI attached and shows a truthful recovery message.
+5. Confirming deletion requests cancellation of an active FFprobe job before source objects and reports are removed.
+6. A failed deletion leaves the UI attached and shows a truthful recovery message.
 6. A retryable queue-full response preserves the file, prompt and user preferences.
 7. A completed analysis remains visible after refresh and a new login by the same account.
 8. A different account cannot view, poll, download or delete the asset/report.
@@ -231,7 +232,7 @@ Every user-visible job should be recoverable after refresh. Store state server-s
 | Milestone | Deliverables | Exit criteria |
 |---|---|---|
 | 0. Safe UX and truthful state | Detach vs delete semantics, accessible confirmation, durable job state | Sign-out/new-chat/detach do not delete data; delete has explicit confirmation |
-| 1. Core worker safety | Cancellation-aware FFprobe subprocess, job recovery, bounded resources | Cancel stops the process; no stale report after deletion; cleanup verified |
+| 1. Core worker safety | Cancellation-aware FFprobe subprocess, job recovery, bounded resources | Repository source and deterministic worker tests cover cancellation; live delete/cancel race acceptance remains a deployment gate |
 | 2. Cloud acceptance | Persistent worker endpoint, secrets, AppDeploy deployment and cron | End-to-end staging tests pass for two separate accounts |
 | 3. CI/CD and DevSecOps | Lockfiles, SAST/SCA, secret scan, image scan, SBOM and signed image release | Release can be reproduced, scanned and rolled back by digest |
 | 4. Data platform | Migrations, backup/restore, retention/deletion workflow | Restore drill, cross-account checks and deletion reconciliation pass |
