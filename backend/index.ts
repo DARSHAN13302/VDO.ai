@@ -358,7 +358,7 @@ export const cleanupForensicsRetentionHandler = async (event: {
             const freezeAsset = db.tx.update('media_usage', [{
               id: item.assetId,
               record: { forensicsStatus: 'expired', sourceRetentionStatus: decision.reason, updatedAt: new Date().toISOString() },
-              if: { ownerId: item.ownerId, type: 'media_asset', sourceStoragePrefix: sourcePrefix },
+              if: { ownerId: item.ownerId, type: 'media_asset' },
             }], { patch: true });
             await db.transact([freezeJob, freezeAsset]);
           } else {
