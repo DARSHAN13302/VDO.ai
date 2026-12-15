@@ -527,12 +527,39 @@ class ForensicsRunner:
 
 def _worker_loop(stop: threading.Event, store: JobStore, runner: ForensicsRunner,
                  poll_seconds: float) -> None:
+    retry_delay = 0.5
     while not stop.is_set():
-        job = store.claim_next()
-        if job is None:
-            stop.wait(poll_seconds)
-        else:
-            runner.process(job)
+        try:
+            job = store.claim_next()
+            if job is None:
+                retry_delay = 0.5
+                stop.wait(poll_seconds)
+                continue
+            try:
+                runner.process(job)
+            except Exception:
+                job_id = str(job.get("job_id") or "")
+                LOG.exception("Unexpected worker failure while processing job %s", job_id or "unknown")
+                try:
+                    payload = json.loads(job.get("payload_json") or "{}")
+                    if not isinstance(payload, dict) or payload.get("job_id") != job_id:
+                        raise ValueError("job_payload_invalid")
+                    runner._publish_failure(payload, "worker_internal_error")
+                except Exception:
+                    LOG.exception("Could not publish sanitized failure for job %s", job_id or "unknown")
+                    if job_id:
+                        try:
+                            store.update(
+                                job_id, status="callback_failed", stage="callback_failed",
+                                error_code="worker_internal_error",
+                            )
+                        except Exception:
+                            LOG.exception("Could not persist failure state for job %s", job_id)
+            retry_delay = 0.5
+        except Exception:
+            LOG.exception("Worker queue poll failed; retrying in %.1f seconds", retry_delay)
+            stop.wait(retry_delay)
+            retry_delay = min(retry_delay * 2, 30.0)
 
 
 def _retention_loop(stop: threading.Event, store: JobStore, settings: Settings) -> None:
