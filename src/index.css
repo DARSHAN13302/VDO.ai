@@ -1503,3 +1503,32 @@ button:disabled {
     width: 100%;
   }
 }
+
+.media-chip-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.media-selection .media-chip-actions button {
+  margin-left: 0;
+}
+.media-chip-actions .media-chip-delete {
+  min-height: 25px;
+  padding: 0 7px;
+  border: 1px solid #efd6dc;
+  border-radius: 6px;
+  background: #fff8f9;
+  color: #a84359;
+  font-size: 9px;
+  font-weight: 650;
+}
+.media-chip-actions .media-chip-delete:hover {
+  border-color: #dfaab5;
+  background: #fff1f3;
+}
+.media-chip-actions button[aria-label^="Detach"] {
+  border-radius: 6px;
+  background: #f6f7fb;
+}
