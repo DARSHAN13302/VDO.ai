@@ -218,5 +218,56 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(store.get(JOB_ID)["status"], "cancelled")
 
 
+    def test_callback_failed_report_is_removed_after_seven_day_default_window(self):
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        store.update(JOB_ID, status="callback_failed", stage="callback_failed", error_code="result_callback_failed")
+        old = "2000-01-01T00:00:00+00:00"
+        with store._connect() as db:
+            db.execute("UPDATE jobs SET updated_at=? WHERE job_id=?", (old, JOB_ID))
+        report_path = self.data_dir / "reports" / (JOB_ID + ".json")
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text("{}", encoding="utf-8")
+
+        counts = store.cleanup_expired(report_retention_seconds=60, terminal_job_retention_seconds=3600)
+
+        self.assertEqual(counts["callback_reports_expired"], 1)
+        self.assertEqual(counts["terminal_jobs_pruned"], 0)
+        self.assertEqual(store.get(JOB_ID)["status"], "callback_expired")
+        self.assertEqual(store.get(JOB_ID)["error_code"], "callback_retention_expired")
+        self.assertFalse(report_path.exists())
+
+    def test_old_terminal_jobs_and_reports_are_pruned(self):
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        store.update(JOB_ID, status="completed", stage="completed")
+        old = "2000-01-01T00:00:00+00:00"
+        with store._connect() as db:
+            db.execute("UPDATE jobs SET updated_at=? WHERE job_id=?", (old, JOB_ID))
+        report_path = self.data_dir / "reports" / (JOB_ID + ".json")
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text("{}", encoding="utf-8")
+
+        counts = store.cleanup_expired(report_retention_seconds=60, terminal_job_retention_seconds=60)
+
+        self.assertEqual(counts["terminal_jobs_pruned"], 1)
+        self.assertIsNone(store.get(JOB_ID))
+        self.assertFalse(report_path.exists())
+
+    def test_active_jobs_are_never_pruned_by_local_retention(self):
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        store.update(JOB_ID, status="running", stage="inspecting")
+        old = "2000-01-01T00:00:00+00:00"
+        with store._connect() as db:
+            db.execute("UPDATE jobs SET updated_at=? WHERE job_id=?", (old, JOB_ID))
+
+        counts = store.cleanup_expired(report_retention_seconds=60, terminal_job_retention_seconds=60)
+
+        self.assertEqual(counts["callback_reports_expired"], 0)
+        self.assertEqual(counts["terminal_jobs_pruned"], 0)
+        self.assertEqual(store.get(JOB_ID)["status"], "running")
+
+
 if __name__ == "__main__":
     unittest.main()
