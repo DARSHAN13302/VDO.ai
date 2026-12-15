@@ -1,7 +1,7 @@
 # Build a minimal, statically linked FFprobe from the signed upstream release.
-# The runtime image intentionally has no FFmpeg CLI, decoders, encoders, filters,
-# muxers or network protocols; it only inventories local media through demuxers.
-FROM python:3.12-slim-trixie AS ffprobe-builder
+# Runtime is Alpine 3.25: no FFmpeg CLI, decoders, encoders, filters, muxers,
+# hardware devices or network protocols are shipped in the production image.
+FROM python:3.12.16-alpine3.25 AS build
 
 ARG FFMPEG_VERSION=9.1
 ARG FFMPEG_RELEASE_KEY_FP_1=FCF986EA
@@ -10,11 +10,11 @@ ARG FFMPEG_RELEASE_KEY_FP_3=A5644F10
 ARG FFMPEG_RELEASE_KEY_FP_4=B4322F04
 ARG FFMPEG_RELEASE_KEY_FP_5=D67658D8
 
-RUN apt-get update \
-    && apt-get dist-upgrade -y \
-    && apt-get install -y --no-install-recommends \
-       build-essential ca-certificates curl gnupg xz-utils \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk upgrade --no-cache \
+    && apk add --no-cache build-base ca-certificates curl gnupg xz
+
+COPY workers/media_forensics_service/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt
 
 WORKDIR /tmp/ffmpeg-build
 
@@ -22,7 +22,8 @@ RUN set -eux; \
     export GNUPGHOME="$(mktemp -d)"; \
     curl -fsSL https://ffmpeg.org/ffmpeg-devel.asc -o "$GNUPGHOME/ffmpeg-devel.asc"; \
     fingerprint="$(gpg --batch --show-keys --with-colons "$GNUPGHOME/ffmpeg-devel.asc" | awk -F: '$1 == "fpr" { print $10; exit }')"; \
-    test "$fingerprint" = "${FFMPEG_RELEASE_KEY_FP_1}${FFMPEG_RELEASE_KEY_FP_2}${FFMPEG_RELEASE_KEY_FP_3}${FFMPEG_RELEASE_KEY_FP_4}${FFMPEG_RELEASE_KEY_FP_5}"; \
+    expected_fingerprint="${FFMPEG_RELEASE_KEY_FP_1}${FFMPEG_RELEASE_KEY_FP_2}${FFMPEG_RELEASE_KEY_FP_3}${FFMPEG_RELEASE_KEY_FP_4}${FFMPEG_RELEASE_KEY_FP_5}"; \
+    test "$fingerprint" = "$expected_fingerprint"; \
     gpg --batch --homedir "$GNUPGHOME" --import "$GNUPGHOME/ffmpeg-devel.asc"; \
     curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
     curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz.asc"; \
@@ -53,31 +54,32 @@ RUN set -eux; \
       --extra-ldflags="-static -Wl,-z,relro,-z,now"; \
     make -j"$(nproc)" ffprobe; \
     install -D -m 0755 ffprobe /opt/ffprobe/bin/ffprobe; \
-    ldd /opt/ffprobe/bin/ffprobe > /tmp/ffprobe-ldd.txt 2>&1 || true; \
-    grep -q "not a dynamic executable" /tmp/ffprobe-ldd.txt; \
+    if readelf -l /opt/ffprobe/bin/ffprobe | grep -q INTERP; then \
+      echo "FFprobe must be statically linked before entering the runtime image." >&2; \
+      exit 1; \
+    fi; \
     /opt/ffprobe/bin/ffprobe -version | grep -F "ffprobe version ${FFMPEG_VERSION}"
 
-FROM python:3.12-slim-trixie AS runtime
+FROM python:3.12.16-alpine3.25 AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     VDOAI_WORKER_DATA_DIR=/data
 
-RUN apt-get update \
-    && apt-get dist-upgrade -y \
-    && apt-get install -y --no-install-recommends ca-certificates gosu \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 10001 --create-home --shell /usr/sbin/nologin worker \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates su-exec \
+    && addgroup -S -g 10001 worker \
+    && adduser -S -D -H -u 10001 -G worker -s /bin/false worker \
     && mkdir -p /app /data/work /data/reports \
     && chown -R 10001:10001 /app /data
 
-COPY --from=ffprobe-builder /opt/ffprobe/bin/ffprobe /usr/local/bin/ffprobe
+COPY --from=build /install /usr/local
+COPY --from=build /opt/ffprobe/bin/ffprobe /usr/local/bin/ffprobe
 
 WORKDIR /app
-COPY workers/media_forensics_service/requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
-COPY workers/media_forensics/analyze.py /app/analyze.py
 COPY workers/media_forensics_service/app.py /app/app.py
+COPY workers/media_forensics/README.md /app/README.media.md
+COPY workers/media_forensics/analyze.py /app/analyze.py
 COPY workers/media_forensics_service/maintenance.py /app/maintenance.py
 COPY workers/media_forensics_service/entrypoint.sh /app/entrypoint.sh
 RUN chmod 755 /app/entrypoint.sh \
