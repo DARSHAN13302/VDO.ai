@@ -343,33 +343,45 @@ export const cleanupForensicsRetentionHandler = async (event: {
           throw new Error('retention_source_prefix_invalid');
         }
 
-        // Expire an active DB job before touching storage so the source gateway stops issuing URLs.
+        // Freeze expired active jobs and incomplete upload sessions before touching storage.
         const expireActiveJob = Boolean(decision.expireActiveJob && job && job.ownerId === item.ownerId && job.assetId === item.assetId);
+        const freezeExpiredSource = Boolean(decision.reason === 'retention_expired' && asset
+          && asset.ownerId === item.ownerId && asset.assetId === item.assetId && asset.status !== 'deleted');
+        const freezeOperations = [] as ReturnType<typeof db.tx.delete>[];
         if (expireActiveJob) {
-          const freezeJob = db.tx.update('media_usage', [{
+          freezeOperations.push(db.tx.update('media_usage', [{
             id: job!.jobId,
             record: {
               status: 'expired', stage: 'expired', errorCode: 'source_retention_expired',
               sourceCleanupStatus: 'pending', updatedAt: new Date().toISOString(),
             },
             if: { ownerId: item.ownerId, assetId: item.assetId, status: job!.status },
-          }], { patch: true });
-          if (asset && asset.ownerId === item.ownerId && asset.status !== 'deleted') {
-            const freezeAsset = db.tx.update('media_usage', [{
-              id: item.assetId,
-              record: { forensicsStatus: 'expired', sourceRetentionStatus: decision.reason, updatedAt: new Date().toISOString() },
-              if: { ownerId: item.ownerId, type: 'media_asset' },
-            }], { patch: true });
-            await db.transact([freezeJob, freezeAsset]);
-          } else {
-            await freezeJob;
-          }
-          if (workerConfig) {
-            await fetchTimed(workerConfig.workerUrl + '/v1/jobs/' + encodeURIComponent(job!.jobId), {
-              method: 'DELETE',
-              headers: { Authorization: 'Bearer ' + workerConfig.sharedSecret },
-            }, 12000).catch(() => null);
-          }
+          }], { patch: true }));
+        }
+        if (freezeExpiredSource) {
+          const assetRecord: Record<string, unknown> = {
+            forensicsStatus: 'expired', sourceRetentionStatus: decision.reason, updatedAt: new Date().toISOString(),
+          };
+          // Stop an abandoned Gemini upload session before deleting any staged chunk.
+          if (decision.expireUploadSession) assetRecord.status = 'expired';
+          freezeOperations.push(db.tx.update('media_usage', [{
+            id: item.assetId,
+            record: assetRecord,
+            if: {
+              ownerId: item.ownerId,
+              type: 'media_asset',
+              status: asset.status,
+              sourceStoragePrefix: sourcePrefix,
+              sourceStoredOffset: Number(asset.sourceStoredOffset || 0),
+            },
+          }], { patch: true }));
+        }
+        if (freezeOperations.length) await db.transact(freezeOperations);
+        if (expireActiveJob && workerConfig) {
+          await fetchTimed(workerConfig.workerUrl + '/v1/jobs/' + encodeURIComponent(job!.jobId), {
+            method: 'DELETE',
+            headers: { Authorization: 'Bearer ' + workerConfig.sharedSecret },
+          }, 12000).catch(() => null);
         }
 
         const listed = await storage.list({ prefix: sourcePrefix + '/', limit: FORENSICS_MAX_CHUNKS + 1 });
@@ -400,7 +412,13 @@ export const cleanupForensicsRetentionHandler = async (event: {
           if (expireActiveJob) assetRecord.forensicsStatus = 'expired';
           operations.push(db.tx.update('media_usage', [{
             id: item.assetId, record: assetRecord,
-            if: { ownerId: item.ownerId, type: 'media_asset', sourceStoragePrefix: sourcePrefix },
+            if: {
+              ownerId: item.ownerId,
+              type: 'media_asset',
+              status: freezeExpiredSource && decision.expireUploadSession ? 'expired' : asset.status,
+              sourceStoragePrefix: sourcePrefix,
+              sourceStoredOffset: Number(asset.sourceStoredOffset || 0),
+            },
           }], { patch: true }));
         } else if (asset && expireActiveJob && asset.ownerId === item.ownerId && asset.assetId === item.assetId) {
           operations.push(db.tx.update('media_usage', [{
