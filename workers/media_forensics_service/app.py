@@ -124,7 +124,9 @@ class JobStore:
 
     def enqueue(self, payload: dict[str, Any], *, max_pending_jobs: int = DEFAULT_MAX_PENDING_JOBS,
                 max_pending_bytes: int = DEFAULT_MAX_PENDING_BYTES) -> tuple[dict[str, Any], bool]:
-        job_id = payload["job_id"]
+        job_id = payload.get("job_id")
+        if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+            raise ValueError("Invalid job ID.")
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         now = utc_now()
         incoming_bytes = int(payload["total_bytes"])
@@ -185,11 +187,22 @@ class JobStore:
             db.execute("UPDATE jobs SET " + ",".join(assignments) + " WHERE job_id=?", values)
 
     def request_cancel(self, job_id: str) -> str | None:
+        # Treat the route parameter as untrusted at the storage boundary too. A
+        # path-like or malformed identifier must never reach report-file handling.
+        if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+            return None
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT status FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            row = db.execute("SELECT job_id,status FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             if not row:
                 db.commit()
+                return None
+            # Use the identifier read back from the queue row for the filesystem
+            # operation, and fail closed if persisted state is malformed.
+            stored_job_id = str(row["job_id"])
+            if not JOB_ID_RE.fullmatch(stored_job_id):
+                db.commit()
+                LOG.error("Refusing report cleanup for a queue row with an invalid job identifier.")
                 return None
             status = str(row["status"])
             if status == "queued":
@@ -208,7 +221,7 @@ class JobStore:
                 result = "cancel_requested"
             db.commit()
         if status == "callback_failed" and result == "cancelled":
-            report_path = self.data_dir / "reports" / (job_id + ".json")
+            report_path = self.data_dir / "reports" / (stored_job_id + ".json")
             try:
                 report_path.unlink(missing_ok=True)
             except OSError:
