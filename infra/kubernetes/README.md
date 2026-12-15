@@ -86,7 +86,7 @@ Then deploy the AppDeploy source changes with the hourly retention cron and run 
 ## Operations and rollback
 
 - Watch `/readyz`, queue depth/age, pending bytes, free volume bytes, callback failures and pod restarts.
-- Back up the persistent volume/queue state using a SQLite-consistent backup procedure. Do not copy a live database file without handling its WAL.
+- Back up persistent queue and callback-recovery report state with the [worker backup and recovery runbook](../../docs/WORKER_BACKUP_RECOVERY.md). Use the image's `maintenance.py` online SQLite backup command; do not copy a live database file or WAL sidecars manually. Keep archives encrypted and off the worker volume.
 - Keep one replica and do not remove the PVC during a deployment rollback.
 - Roll back the Deployment to the prior image digest, inspect active jobs and callback-recovery reports, then verify the worker's readiness and queue recovery.
 - Do not delete the PVC until queued jobs and callback-recovery reports have been reconciled.
