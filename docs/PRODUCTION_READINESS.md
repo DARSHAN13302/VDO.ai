@@ -4,6 +4,8 @@
 
 The currently hosted AppDeploy snapshot provides a React/Vite chat UI, authenticated account-bound uploads, backend-proxied Gemini resumable chunks, Gemini video/audio interactions and limited sampled-frame/audio preview. The repository now includes an asynchronous FFprobe service, AppDeploy-side job/report integration, automatic source-retention queue and cron, a Railway runbook, an optional single-replica Kubernetes worker baseline, PR DevSecOps gates and a tag-triggered worker image release pipeline. These source changes have not been deployed, no worker image has been released, and no Railway worker or Kubernetes cluster has been provisioned. The container runs Uvicorn and FFprobe as UID 10001. It is a single-service queue, not a horizontally scaled worker fleet. The [platform engineering blueprint](PLATFORM_ENGINEERING_BLUEPRINT.md) defines the staged UI, API, data, cloud, CI/CD, DevSecOps, network and operations plan.
 
+The worker container also includes a standard-library backup/verify/restore CLI for consistent SQLite queue snapshots and callback-recovery reports. Automated tests cover safe restore and archive validation. This is an operator-run procedure only: no recurring cloud backup job, encrypted off-site destination or scheduled restore drill has been configured. See [the worker backup and recovery runbook](WORKER_BACKUP_RECOVERY.md).
+
 ## Release gates
 
 ### Intake and integrity
