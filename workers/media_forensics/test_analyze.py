@@ -1,4 +1,5 @@
 import hashlib
+import subprocess
 import tempfile
 import time
 import sys
@@ -101,6 +102,35 @@ class MediaInventoryTests(unittest.TestCase):
                 cancel_check=cancel_after_first_poll,
             )
         self.assertLess(time.monotonic() - started, 3)
+
+    def test_failure_to_check_cancellation_stops_child_process(self):
+        checks = 0
+        children = []
+        real_popen = subprocess.Popen
+
+        def tracked_popen(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            children.append(child)
+            return child
+
+        def broken_cancel_check():
+            nonlocal checks
+            checks += 1
+            if checks >= 2:
+                raise OSError("temporary sqlite error")
+            return False
+
+        with patch.object(analyze.subprocess, "Popen", side_effect=tracked_popen):
+            with self.assertRaisesRegex(analyze.MediaInspectionError, "cancellation state"):
+                analyze._run_cancellable_process(
+                    [sys.executable, "-c", "import time; time.sleep(10)"],
+                    timeout_seconds=20,
+                    cancel_check=broken_cancel_check,
+                )
+
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].poll())
+        children[0].communicate()
 
     def test_empty_file_is_rejected_before_probe(self):
         self.media_path.write_bytes(b"")
