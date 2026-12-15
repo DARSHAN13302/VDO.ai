@@ -403,6 +403,59 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(callback_calls, [])
         self.assertEqual(store.get(JOB_ID)["status"], "cancelled")
 
+    def test_retrying_failure_callback_does_not_restore_callback_failed_after_cancel(self):
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        store.update(JOB_ID, status="callback_failed", stage="callback_failed",
+                     error_code="media_inspection_failed")
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            self.assertEqual(store.request_cancel(JOB_ID), "cancelled")
+            return httpx.Response(503)
+
+        runner = ForensicsRunner(
+            self.settings, store, inspector=fake_report,
+            transport=httpx.MockTransport(handler),
+        )
+        result = runner.retry_callback(JOB_ID)
+
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(store.get(JOB_ID)["status"], "cancelled")
+        self.assertEqual(len(calls), 1)
+
+    def test_retrying_report_callback_removes_report_if_cancelled_in_flight(self):
+        store = JobStore(self.data_dir)
+        store.enqueue(self.payload())
+        store.update(JOB_ID, status="callback_failed", stage="callback_failed",
+                     error_code="result_callback_failed")
+        report = fake_report(self.data_dir / "source.media")
+        report["acquisition"] = {
+            "verified_chunk_count": 1,
+            "all_chunk_hashes_verified": True,
+        }
+        report_path = self.data_dir / "reports" / (JOB_ID + ".json")
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            self.assertEqual(store.request_cancel(JOB_ID), "cancelled")
+            return httpx.Response(503)
+
+        runner = ForensicsRunner(
+            self.settings, store, inspector=fake_report,
+            transport=httpx.MockTransport(handler),
+        )
+        result = runner.retry_callback(JOB_ID)
+
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(store.get(JOB_ID)["status"], "cancelled")
+        self.assertFalse(report_path.exists())
+        self.assertEqual(len(calls), 1)
+
     def test_cancel_callback_failed_job_removes_local_recovery_report(self):
         store = JobStore(self.data_dir)
         store.enqueue(self.payload())
