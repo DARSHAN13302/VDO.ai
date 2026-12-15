@@ -16,6 +16,7 @@ COPY workers/media_forensics_service/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY workers/media_forensics/analyze.py /app/analyze.py
 COPY workers/media_forensics_service/app.py /app/app.py
+COPY workers/media_forensics_service/maintenance.py /app/maintenance.py
 COPY workers/media_forensics_service/entrypoint.sh /app/entrypoint.sh
 RUN chmod 755 /app/entrypoint.sh
 
